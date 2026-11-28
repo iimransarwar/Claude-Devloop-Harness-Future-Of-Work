@@ -402,28 +402,9 @@ export function withRails(cfg: Config, work: WorkFacts | null | undefined): Conf
 
 // ---------------------------------------------------------------- write rails
 
-/** Where a reverse engineer keeps the investigation: always writable. */
-export const LEDGER_DIR = '.devloop/investigations/'
-
-/**
- * A write a mode's rails refuse, or null: in refactor mode a test file
- * (its tests are the proof behaviour did not change); in reverse engineer
- * mode, while investigating, anything but the ledger and the studied
- * material. A person lifts either for one turn with /devloop allow.
- */
-export function modeWriteRefusal(work: Pick<Work, 'mode' | 'phase'>, rel: string | null, cfg: Pick<Config, 'tests' | 'modes'>): { rule: string; reason: string } | null {
-  if (rel === null || rel === '') {
-    return null
-  }
-  if (work.mode === 'refactor' && matchesAny(rel, cfg.tests)) {
-    return { rule: 'mode-rails', reason: `Refactor mode locks the tests: ${rel} is a test file, and a refactor that needs its tests changed has changed behaviour. Make the code pass the tests as they are; if the behaviour change is wanted, say so and stop: a person can switch the mode (/devloop mode) or allow it for one turn with /devloop allow ${rel}.` }
-  }
-  if (work.mode === 'reverse' && work.phase !== 'rebuild' && !rel.startsWith(LEDGER_DIR) && !matchesAny(rel, cfg.modes.references)) {
-    return { rule: 'mode-rails', reason: `Reverse engineer mode is investigating: product code is read-only until a person approves the ledger (/devloop mode rebuild). Keep findings in ${LEDGER_DIR}<name>.md, each marked observed, inferred or unknown with its evidence.` }
-  }
-
-  return null
-}
+// The write rails live with the other write rules (hooks/rules.ts), so file
+// tools and shell commands are judged alike.
+export { LEDGER_DIR, modeWriteRefusal } from './rules'
 
 // ---------------------------------------------------------------- gate facts
 
@@ -520,5 +501,9 @@ export function copiedRuns(added: readonly { file: string; line: number; text: s
  * nothing): the common runners' own words for it.
  */
 export function ranNoTests(output: string): boolean {
-  return /\b(?:Ran 0 tests|0 tests? (?:ran|run|passed|executed)|No tests (?:found|ran|to run|were found|collected)|collected 0 items|no test files|0 passing|Tests: +0 total|0 examples, 0 failures)\b/i.test(output)
+  const saysNone = /\b(?:Ran 0 tests|0 tests? (?:ran|run|passed|executed)|No tests (?:found|ran|to run|were found|collected)|collected 0 items|no test files|0 passing|Tests: +0 total|0 examples, 0 failures)\b/i.test(output)
+  // A run that also reports passing tests ran some (go test prints "[no test files]" for each untested package beside "ok" lines).
+  const saysSome = /\b[1-9]\d*\s+(?:passed|passing|tests? (?:passed|ran|run)|examples?)\b|^ok\s+\S|\bRan [1-9]\d* tests?\b|\bTests: +[1-9]\d* (?:passed|total)\b/im.test(output)
+
+  return saysNone && !saysSome
 }

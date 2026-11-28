@@ -1336,7 +1336,7 @@ export const register: Register = on => {
           const rel = spelled.rel ?? ''
           const isExempt = loop.allow.some(one => one.kind === 'path' && matches(rel, one.value))
           // The work mode's write rails (hooks/modes.ts): refactor locks the tests, reverse engineering's investigation keeps product code read-only.
-          const railed = isOptedIn && !isEval && !isReviewer && !isExempt ? modeWriteRefusal(workOf(loop), spelled.rel, cfg) : null
+          const railed = isOptedIn && !isEval && !isReviewer && !isExempt ? modeWriteRefusal(loop.phase === 'idle' ? loop.work : null, spelled.rel, cfg) : null
           if (railed !== null) {
             refusals.push(railed)
           }

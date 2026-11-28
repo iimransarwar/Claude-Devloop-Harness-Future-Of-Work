@@ -47,10 +47,10 @@ export function tierWithBlast(files: readonly string[], lines: number, cfg: Conf
 }
 
 /** The tier of the loop's change as a policy reads it: the gate passes the base branch's policy. */
-export const tierFor = (loop: Pick<Loop, 'changed' | 'size' | 'spec'> & Partial<Pick<Loop, 'work'>>, cfg: Config): Tier => {
+export const tierFor = (loop: Pick<Loop, 'changed' | 'size' | 'spec'> & Partial<Pick<Loop, 'work' | 'phase'>>, cfg: Config): Tier => {
   const tier = tierWithBlast(loop.changed, loop.size.lines, cfg, loop.spec)
-  // A mode with a floor (hotfix, migration) is at least high risk once anything changed.
-  const floor = loop.work === undefined ? null : MODES[loop.work.mode].floor
+  // A mode with a floor (hotfix, migration) is at least high risk once anything changed; a spec's own tier stands while it is open.
+  const floor = loop.work === undefined || (loop.phase !== undefined && loop.phase !== 'idle') ? null : MODES[loop.work.mode].floor
 
   return floor === 'high' && tier !== 'none' ? 'high' : tier
 }
@@ -565,7 +565,8 @@ export function approvers(tier: Tier, cfg: Config): string {
  */
 export function modeRows(loop: Loop): Check[] {
   const work = loop.work
-  if (work === undefined) {
+  // A spec has its own rows; a stored mode's rows wait until it closes.
+  if (work === undefined || loop.phase !== 'idle') {
     return []
   }
   const out: Check[] = []
@@ -577,8 +578,8 @@ export function modeRows(loop: Loop): Check[] {
         label: 'Bug reproduced, then fixed',
         isMet: run !== null && passesNow(run),
         note: run === null
-          ? 'no check has failed in this change yet: write a test that reproduces the bug and see it fail before fixing it'
-          : passesNow(run) ? `${run} failed before the fix and passes now` : `${run} reproduced the bug; it must pass on this tree`,
+          ? 'no check has failed with a test in the change yet: write a test that reproduces the bug and see it fail before fixing it'
+          : passesNow(run) ? `${run} failed with the new test before the fix and passes now` : `${run} reproduced the bug; it must pass on this tree`,
       })
       break
     }
@@ -602,10 +603,16 @@ export function modeRows(loop: Loop): Check[] {
       out.push({ label: 'Investigation approved', isMet: work.phase === 'rebuild', note: work.phase === 'rebuild' ? 'rebuilding from the approved ledger' : 'still investigating: a person approves the ledger with /devloop mode rebuild' })
       const copied = loop.evidence.copied
       const isScanned = loop.evidence.tree === loop.tree && copied !== undefined
+      // A comparison that read no studied file proves nothing: never met.
+      const compared = loop.evidence.compared ?? 0
+      const cap = loop.evidence.isReferenceCapped === true ? ' (only the first 400 studied files were compared)' : ''
       out.push({
         label: 'No code copied from the studied source',
-        isMet: isScanned && copied.length === 0,
-        note: !isScanned ? 'not compared on this tree yet: it runs with verification' : copied.length === 0 ? 'no run of lines matches the studied material' : `${copied.slice(0, 4).map(one => `${one.file}:${one.from}-${one.to}`).join(', ')} match the studied material: write it from the concept instead`,
+        isMet: isScanned && compared > 0 && copied.length === 0,
+        note: !isScanned ? 'not compared on this tree yet: it runs with verification'
+          : compared === 0 ? 'nothing to compare with: put the studied material under a modes.references folder (ignored files count), so added lines can be checked against it'
+          : copied.length === 0 ? `no run of lines matches the ${compared} studied files${cap}`
+          : `${copied.slice(0, 4).map(one => `${one.file}:${one.from}-${one.to}`).join(', ')} match the studied material: write it from the concept instead`,
       })
       break
     }

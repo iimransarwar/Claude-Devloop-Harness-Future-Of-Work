@@ -36,7 +36,7 @@ var BUILTIN_RULE_IDS = [
 var DEFAULTS = {
   verify: [],
   verifyTimeoutSec: 300,
-  stopTimeoutSec: 60,
+  stopTimeoutSec: 180,
   protected: [
     "devloop.json",
     "REVIEW.md",
@@ -4133,6 +4133,7 @@ function judgeIn(command, cfg, loop, where, reading) {
       const reached = reach(spelled, segment, lineLinksHere, where, lookup);
       for (const placed of reached.places) {
         add(judgeWrite(placed, cfg, loop, where, true));
+        add(modeWriteRefusal(loop.phase === "idle" ? loop.work : null, placed.rel, cfg));
         if (where.tasks !== undefined && placed.rel !== null) {
           add(tasksShellWriteRefusal(placed.rel, where.tasks, where));
         }
@@ -4379,6 +4380,19 @@ function stepsFor(steps, profile, changed) {
   return steps.filter((one) => one.background !== true && (profile === "full" || one.profile === "fast") && isApplying(one, changed));
 }
 var backgroundFor = (steps, changed) => steps.filter((one) => one.background === true && isApplying(one, changed));
+var LEDGER_DIR = ".devloop/investigations/";
+function modeWriteRefusal(work, rel, cfg) {
+  if (work === null || work === undefined || rel === null || rel === "") {
+    return null;
+  }
+  if (work.mode === "refactor" && matchesAny(rel, cfg.tests)) {
+    return { rule: "mode-rails", reason: `Refactor mode locks the tests: ${rel} is a test file, and a refactor that needs its tests changed has changed behaviour. Make the code pass the tests as they are; if the behaviour change is wanted, say so and stop: a person can switch the mode (/devloop mode) or allow it for one turn with /devloop allow ${rel}.` };
+  }
+  if (work.mode === "reverse" && work.phase !== "rebuild" && !rel.startsWith(LEDGER_DIR) && !matchesAny(rel, cfg.modes.references)) {
+    return { rule: "mode-rails", reason: `Reverse engineer mode is investigating: product code is read-only until a person approves the ledger (/devloop mode rebuild). Keep findings in ${LEDGER_DIR}<name>.md, each marked observed, inferred or unknown with its evidence.` };
+  }
+  return null;
+}
 
 // hooks/contentrules.ts
 function addedLines(before, after) {
@@ -4585,7 +4599,9 @@ function releaseParts(changed) {
 }
 var HOTFIX_LIMIT = { files: 5, lines: 150 };
 function ranNoTests(output) {
-  return /\b(?:Ran 0 tests|0 tests? (?:ran|run|passed|executed)|No tests (?:found|ran|to run|were found|collected)|collected 0 items|no test files|0 passing|Tests: +0 total|0 examples, 0 failures)\b/i.test(output);
+  const saysNone = /\b(?:Ran 0 tests|0 tests? (?:ran|run|passed|executed)|No tests (?:found|ran|to run|were found|collected)|collected 0 items|no test files|0 passing|Tests: +0 total|0 examples, 0 failures)\b/i.test(output);
+  const saysSome = /\b[1-9]\d*\s+(?:passed|passing|tests? (?:passed|ran|run)|examples?)\b|^ok\s+\S|\bRan [1-9]\d* tests?\b|\bTests: +[1-9]\d* (?:passed|total)\b/im.test(output);
+  return saysNone && !saysSome;
 }
 
 // hooks/output.ts
@@ -4702,7 +4718,7 @@ function tierWithBlast(files, lines, cfg, spec = null) {
 }
 var tierFor = (loop, cfg) => {
   const tier = tierWithBlast(loop.changed, loop.size.lines, cfg, loop.spec);
-  const floor = loop.work === undefined ? null : MODES[loop.work.mode].floor;
+  const floor = loop.work === undefined || loop.phase !== undefined && loop.phase !== "idle" ? null : MODES[loop.work.mode].floor;
   return floor === "high" && tier !== "none" ? "high" : tier;
 };
 function featureCounts(loop) {
@@ -4982,7 +4998,7 @@ function approvers(tier, cfg) {
 }
 function modeRows(loop) {
   const work = loop.work;
-  if (work === undefined) {
+  if (work === undefined || loop.phase !== "idle") {
     return [];
   }
   const out = [];
@@ -4993,7 +5009,7 @@ function modeRows(loop) {
       out.push({
         label: "Bug reproduced, then fixed",
         isMet: run !== null && passesNow(run),
-        note: run === null ? "no check has failed in this change yet: write a test that reproduces the bug and see it fail before fixing it" : passesNow(run) ? `${run} failed before the fix and passes now` : `${run} reproduced the bug; it must pass on this tree`
+        note: run === null ? "no check has failed with a test in the change yet: write a test that reproduces the bug and see it fail before fixing it" : passesNow(run) ? `${run} failed with the new test before the fix and passes now` : `${run} reproduced the bug; it must pass on this tree`
       });
       break;
     }
@@ -5017,10 +5033,12 @@ function modeRows(loop) {
       out.push({ label: "Investigation approved", isMet: work.phase === "rebuild", note: work.phase === "rebuild" ? "rebuilding from the approved ledger" : "still investigating: a person approves the ledger with /devloop mode rebuild" });
       const copied = loop.evidence.copied;
       const isScanned = loop.evidence.tree === loop.tree && copied !== undefined;
+      const compared = loop.evidence.compared ?? 0;
+      const cap = loop.evidence.isReferenceCapped === true ? " (only the first 400 studied files were compared)" : "";
       out.push({
         label: "No code copied from the studied source",
-        isMet: isScanned && copied.length === 0,
-        note: !isScanned ? "not compared on this tree yet: it runs with verification" : copied.length === 0 ? "no run of lines matches the studied material" : `${copied.slice(0, 4).map((one) => `${one.file}:${one.from}-${one.to}`).join(", ")} match the studied material: write it from the concept instead`
+        isMet: isScanned && compared > 0 && copied.length === 0,
+        note: !isScanned ? "not compared on this tree yet: it runs with verification" : compared === 0 ? "nothing to compare with: put the studied material under a modes.references folder (ignored files count), so added lines can be checked against it" : copied.length === 0 ? `no run of lines matches the ${compared} studied files${cap}` : `${copied.slice(0, 4).map((one) => `${one.file}:${one.from}-${one.to}`).join(", ")} match the studied material: write it from the concept instead`
       });
       break;
     }

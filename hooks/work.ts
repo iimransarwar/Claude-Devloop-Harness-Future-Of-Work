@@ -53,15 +53,15 @@ async function agentsNow($: Engine): Promise<number> {
   return all.filter(one => one.status === 'running' || one.status === 'pending').length
 }
 
-/** The best mode the signals point at now, or null. */
-async function weighed($: Engine, cfg: Config, loop: Loop, words: string): Promise<Suggestion | null> {
+/** The best mode the signals point at now, or null, with every mode that scored. */
+async function weighed($: Engine, cfg: Config, loop: Loop, words: string): Promise<{ best: Suggestion | null; candidates: WorkMode[] }> {
   const work = workOf(loop)
   const scored = scoreModes(signalsOf({
     words, branch: loop.limit.branch ?? null, changed: loop.changed, lines: loop.size.lines,
     plan: work.plan === null ? null : { path: work.plan.path, total: work.plan.total }, isSpec: loop.phase !== 'idle', agents: await agentsNow($),
   }, cfg))
 
-  return suggestMode(work.mode, scored, work.declined, cfg)
+  return { best: suggestMode(work.mode, scored, work.declined, cfg), candidates: scored.map(one => one.mode) }
 }
 
 /** Model calls this session spent settling an unclear mode. */
@@ -72,7 +72,7 @@ let modelCalls = 0
  * picks between the scored modes (at most `modes.modelCalls` a session).
  * Any answer outside the candidates, or none, keeps the scores' choice.
  */
-async function settle($: Engine, cfg: Config, words: string, s: Suggestion, loop: Loop): Promise<Suggestion> {
+async function settle($: Engine, cfg: Config, words: string, s: Suggestion, loop: Loop, candidates: readonly WorkMode[]): Promise<Suggestion> {
   if (!s.isClose || words.trim() === '' || modelCalls >= cfg.modes.modelCalls) {
     return s
   }
@@ -81,7 +81,8 @@ async function settle($: Engine, cfg: Config, words: string, s: Suggestion, loop
   const prompt = `Which kind of software work does this request describe? Answer with one name from the list and nothing else.\n\n${list}\n\nRequest: ${words.slice(0, 1500)}\nBranch: ${loop.limit.branch ?? 'unknown'}\nChanged files: ${loop.changed.slice(0, 20).join(', ') || 'none yet'}`
   const r = await $.model.complete({ model: 'haiku', prompt, maxTokens: 10 }).catch(() => null)
   const named = r !== null && r.isAnswered ? modeNamed(r.text.trim().split(/\s+/)[0] ?? '') : null
-  if (named === null || named === workOf(loop).mode || (MODES[named].isRelaxing && !cfg.modes.relaxable.includes(named))) {
+  // Only a mode the signals already point at, never a spec (that is /devloop spec's) or the mode in force.
+  if (named === null || named === 'spec' || !candidates.includes(named) || named === workOf(loop).mode || (MODES[named].isRelaxing && !cfg.modes.relaxable.includes(named))) {
     return s
   }
 
@@ -112,13 +113,13 @@ export async function weigh($: Engine, at: Place, cfg: Config, words: string): P
 
     return
   }
-  let s = await weighed($, cfg, loop, words)
-  if (s === null) {
+  const found = await weighed($, cfg, loop, words)
+  if (found.best === null) {
     return
   }
-  s = await settle($, cfg, words, s, loop)
+  const s = await settle($, cfg, words, found.best, loop, found.candidates)
   const work = workOf(loop)
-  if (cfg.modes.auto === 'apply' && !work.isPinned && !MODES[s.mode].isRelaxing) {
+  if (cfg.modes.auto === 'apply' && !work.isPinned && isSafeBySelf(work.mode, s.mode)) {
     await switchTo($, at, s.mode, `${s.why} (switched by itself: modes.auto is "apply")`, false)
 
     return
@@ -127,6 +128,17 @@ export async function weigh($: Engine, at: Place, cfg: Config, words: string): P
     return
   }
   await save($, at.root, before => ({ ...before, work: { ...workOf(before), pending: { mode: s.mode, why: s.why } } }))
+}
+
+/**
+ * Whether devloop may make a switch by itself: only from small fix, which
+ * has no rails of its own to lose, to a mode that only adds rails and needs
+ * nothing of the person (reverse engineering asks whether the target may be
+ * studied). Anything else is asked, since signals such as a plan file or the
+ * changed files are the agent's to shape.
+ */
+function isSafeBySelf(from: WorkMode, to: WorkMode): boolean {
+  return from === 'small-fix' && !MODES[to].isRelaxing && to !== 'reverse' && to !== 'spec'
 }
 
 /** Rail-adding switches a person said devloop may make by itself, per repository. */
@@ -149,12 +161,11 @@ export async function askPending($: Engine, at: Place): Promise<string | null> {
   if (pending === null || pending.mode === work.mode) {
     return null
   }
-  const def = MODES[pending.mode]
-  if (!def.isRelaxing && (await autoModes($, at.root)).includes(pending.mode)) {
-    return switchTo($, at, pending.mode, `${pending.why} (you let devloop switch to this mode by itself)`, true)
+  if (isSafeBySelf(work.mode, pending.mode) && (await autoModes($, at.root)).includes(pending.mode)) {
+    return settled($, at, pending.mode, await switchTo($, at, pending.mode, `${pending.why} (you let devloop switch to this mode by itself)`, false))
   }
   const keep = `Keep ${MODES[work.mode].label.toLowerCase()}`
-  const options = def.isRelaxing ? ['Switch', keep] : ['Switch', keep, 'Switch by itself next time']
+  const options = isSafeBySelf(work.mode, pending.mode) ? ['Switch', keep, 'Switch by itself next time'] : ['Switch', keep]
   const question = suggestionText(work.mode, { mode: pending.mode, why: pending.why, score: 0, isClose: false })
   const answer = await $.ui.ask(question, options).catch(() => keep)
   await record($, at.root, 'mode-suggested', `${work.mode}->${pending.mode}`, answer === 'Switch' || answer === 'Switch by itself next time' ? 'switched' : 'kept').catch(() => undefined)
@@ -170,7 +181,21 @@ export async function askPending($: Engine, at: Place): Promise<string | null> {
     await $.store.set(`modes-auto:${at.root}`, [...new Set([...kept, pending.mode])])
   }
 
-  return switchTo($, at, pending.mode, pending.why, true)
+  return settled($, at, pending.mode, await switchTo($, at, pending.mode, pending.why, true))
+}
+
+/**
+ * After a switch was tried: when it did not happen (a refused permission,
+ * a spec in the way), the suggestion is dropped and counted as declined,
+ * so it is not asked again at every prompt.
+ */
+async function settled($: Engine, at: Place, mode: WorkMode, said: string): Promise<string> {
+  const after = workOf(await loopOf($))
+  if (after.mode !== mode) {
+    await save($, at.root, before => ({ ...before, work: { ...workOf(before), pending: null, declined: { ...workOf(before).declined, [mode]: 4 } } }))
+  }
+
+  return said
 }
 
 /**
@@ -223,6 +248,9 @@ export async function modeCommand($: Engine, at: Place, cfg: Config, args: strin
   if (word === 'rebuild') {
     if (work.mode !== 'reverse') {
       return 'rebuild is the second phase of reverse engineer mode: /devloop mode reverse first.'
+    }
+    if (!work.isStudyAllowed) {
+      return 'Reverse engineer mode has no record that the target may be studied: switch to it again with /devloop mode reverse, which asks.'
     }
     const isYes = await confirm($, 'Start rebuilding? The investigation ledger should answer the questions that matter; product code becomes editable, and each behaviour you rebuild needs a parity check.', 'Start rebuilding', 'Keep investigating')
     if (!isYes) {

@@ -178,7 +178,7 @@ export type CheckEnv = { pass: string[]; mode: 'off' | 'observe' | 'enforce' }
 export const DEFAULTS: Config = {
   verify: [],
   verifyTimeoutSec: 300,
-  stopTimeoutSec: 60,
+  stopTimeoutSec: 180,
   protected: [
     'devloop.json',
     'REVIEW.md',

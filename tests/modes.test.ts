@@ -20,6 +20,9 @@ const best = (s: Partial<Signals>, current: Work['mode'] = 'small-fix') => sugge
 const work = (w: Partial<Work>): Work => ({ ...workOf(FRESH), ...w })
 const loopWith = (w: Partial<Work>, more: Partial<Loop> = {}): Loop => ({ ...FRESH, work: work(w), changed: ['src/a.ts'], tree: 't1', ...more })
 
+const ON = { ...CONFIG, modes: { ...DEFAULTS.modes, auto: 'suggest' } }
+const workIn = (w: World): Work | undefined => (w.store['loop:/repo'] as { value: Loop }).value.work
+
 describe('signals and suggestions', () => {
   test('the person\'s words point at a mode, with the reason quoted', () => {
     expect(best({ words: 'the app crashes on save' })).toMatchObject({ mode: 'bug-fix', why: 'you wrote "crashes"' })
@@ -117,7 +120,7 @@ describe('rails on writes, risk and the gate', () => {
     const lines = ['  const scored = items.map(item => score(item))', '  scored.sort((a, b) => b.value - a.value)', '  const top = scored.slice(0, limit)', '  return top.map(one => one.item)', '  const unused = top.filter(one => one.value > 0)', '  log.debug("ranked", top.length)']
     expect(copiedRuns(lines.map((text, n) => ({ file: 'src/rank.ts', line: n + 1, text })), ref)).toEqual([{ file: 'src/rank.ts', from: 1, to: 6 }])
     expect(copiedRuns(lines.slice(0, 3).map((text, n) => ({ file: 'src/rank.ts', line: n + 1, text })), ref)).toEqual([])
-    const copied = { ...FRESH.evidence, tree: 't1', copied: [{ file: 'src/rank.ts', from: 1, to: 6 }] }
+    const copied = { ...FRESH.evidence, tree: 't1', copied: [{ file: 'src/rank.ts', from: 1, to: 6 }], compared: 1 }
     expect(modeRows(loopWith({ mode: 'reverse', phase: 'rebuild' }, { evidence: copied }))[1]).toMatchObject({ isMet: false, note: 'src/rank.ts:1-6 match the studied material: write it from the concept instead' })
   })
   test('a check that ran no tests is not checked, never a pass', () => {
@@ -128,8 +131,6 @@ describe('rails on writes, risk and the gate', () => {
 })
 
 describe('through the hooks', () => {
-  const ON = { ...CONFIG, modes: { ...DEFAULTS.modes, auto: 'suggest' } }
-  const workIn = (w: World): Work | undefined => (w.store['loop:/repo'] as { value: Loop }).value.work
   test('a person\'s words bring a suggestion they approve; the agent hears the mode and its rails', async ($, on) => {
     const w = world(on, ON)
     await start($)
@@ -157,5 +158,54 @@ describe('through the hooks', () => {
     expect(await devloop($, 'mode')).toMatch(/▸ Refactor/)
     change(w, 'tests/a.test.ts')
     expect((await edit($, '/repo/tests/a.test.ts')).deny ?? '').toMatch(/Refactor mode locks the tests/)
+  })
+
+  test('a shell write meets the same rails as a file tool (refactor locks tests)', async ($, on) => {
+    const w = world(on, ON)
+    await start($)
+    await devloop($, 'mode refactor')
+    change(w, 'tests/a.test.ts')
+    const ran = await $.tool.call({ tool: 'Bash', command: "sed -i 's/1/2/' tests/a.test.ts" })
+    expect(String(ran.deny ?? (ran as { text?: string }).text ?? '')).toMatch(/Refactor mode locks the tests/)
+  })
+})
+
+describe('fixes from the review of 0.9.0', () => {
+  test('a go run with passing packages and untested ones is a pass; a run of nothing is not', () => {
+    expect(ranNoTests('ok  \tex/a\t0.01s\n?   \tex/b\t[no test files]')).toBe(false)
+    expect(ranNoTests('?   \tex/b\t[no test files]')).toBe(true)
+    expect(ranNoTests('No tests found for project a\nTests: 12 passed, 12 total')).toBe(false)
+  })
+  test('the clean-room row is never met when nothing was compared', () => {
+    const none = { ...FRESH.evidence, tree: 't1', copied: [], compared: 0 }
+    expect(modeRows(loopWith({ mode: 'reverse', phase: 'rebuild' }, { evidence: none }))[1]).toMatchObject({ isMet: false, note: expect.stringMatching(/^nothing to compare with/) })
+    const read = { ...none, compared: 12 }
+    expect(modeRows(loopWith({ mode: 'reverse', phase: 'rebuild' }, { evidence: read }))[1]).toMatchObject({ isMet: true, note: 'no run of lines matches the 12 studied files' })
+  })
+  test('a stored mode adds no rows and no floor while a spec is open', () => {
+    expect(modeRows(loopWith({ mode: 'spike' }, { phase: 'build' }))).toEqual([])
+    expect(tierFor({ ...FRESH, phase: 'build', changed: ['docs/a.md'], work: work({ mode: 'hotfix' }) }, DEFAULTS)).toBe('low')
+  })
+  test('under modes.auto "apply" a switch by itself happens only from small fix, never away from rails', async ($, on) => {
+    const w = world(on, { ...CONFIG, modes: { ...DEFAULTS.modes, auto: 'apply' } })
+    await start($)
+    await devloop($, 'mode refactor')
+    await prompt($, 'add support for exporting albums, then implement the new feature')
+    expect(workIn(w)?.mode).toBe('refactor')
+  })
+  test('a declined permission drops the suggestion: it is not asked at every prompt', async ($, on) => {
+    const w = world(on, ON)
+    await start($)
+    w.answer = 'Switch'
+    let asked = 0
+    w.onAsk = () => {
+      asked += 1
+      w.answer = asked === 1 ? 'Switch' : 'No'
+    }
+    await prompt($, 'study this repo and borrow the features we can use')
+    await prompt($, 'go on')
+    await prompt($, 'go on')
+    expect(workIn(w)?.mode).toBe('small-fix')
+    expect(w.questions.filter(one => /reverse engineer work/.test(one))).toHaveLength(1)
   })
 })

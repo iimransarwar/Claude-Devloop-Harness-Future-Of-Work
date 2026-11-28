@@ -2276,6 +2276,8 @@ function judgeIn(command: string, cfg: Config, loop: Loop, where: Where, reading
       const reached = reach(spelled, segment, lineLinksHere, where, lookup)
       for (const placed of reached.places) {
         add(judgeWrite(placed, cfg, loop, where, true))
+        // The work mode's write rails hold for a shell write as for a file tool's.
+        add(modeWriteRefusal(loop.phase === 'idle' ? loop.work : null, placed.rel, cfg))
         if (where.tasks !== undefined && placed.rel !== null) {
           add(tasksShellWriteRefusal(placed.rel, where.tasks, where))
         }
@@ -2840,4 +2842,29 @@ export function isFlakeSuspect(step: Step, hasPassedBefore: boolean, since: read
   }
 
   return since.length === 0 || (step.when !== null && !since.some(file => matchesAny(file, step.when ?? [])))
+}
+
+/** Where a reverse engineer keeps the investigation: always writable. */
+export const LEDGER_DIR = '.devloop/investigations/'
+
+/**
+ * A write a work mode's rails refuse, or null (docs/superpowers/specs/
+ * 2026-11-29-adaptive-mode-design.md): in refactor mode a test file (its
+ * tests are the proof behaviour did not change); in reverse engineer mode,
+ * while investigating, anything but the ledger and the studied material.
+ * Judged for file tools and shell writes alike; a person lifts either for
+ * one turn with /devloop allow. Only outside a spec (a spec has its own locks).
+ */
+export function modeWriteRefusal(work: { mode: string; phase: 'investigate' | 'rebuild' | null } | null | undefined, rel: string | null, cfg: Pick<Config, 'tests' | 'modes'>): { rule: string; reason: string } | null {
+  if (work === null || work === undefined || rel === null || rel === '') {
+    return null
+  }
+  if (work.mode === 'refactor' && matchesAny(rel, cfg.tests)) {
+    return { rule: 'mode-rails', reason: `Refactor mode locks the tests: ${rel} is a test file, and a refactor that needs its tests changed has changed behaviour. Make the code pass the tests as they are; if the behaviour change is wanted, say so and stop: a person can switch the mode (/devloop mode) or allow it for one turn with /devloop allow ${rel}.` }
+  }
+  if (work.mode === 'reverse' && work.phase !== 'rebuild' && !rel.startsWith(LEDGER_DIR) && !matchesAny(rel, cfg.modes.references)) {
+    return { rule: 'mode-rails', reason: `Reverse engineer mode is investigating: product code is read-only until a person approves the ledger (/devloop mode rebuild). Keep findings in ${LEDGER_DIR}<name>.md, each marked observed, inferred or unknown with its evidence.` }
+  }
+
+  return null
 }

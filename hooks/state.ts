@@ -1141,7 +1141,9 @@ export async function verifyNow($: Engine, at: Place, cfg: Config, profile: Prof
 
     // Bug fix mode: the first real failure in the change is the check that reproduced the bug (it must pass after the fix).
     const work = latest.work
-    const reproduced = work !== undefined && work.mode === 'bug-fix' && work.reproduced === null && !ran.isPassing && ran.infra === null && ran.failed !== null ? { work: { ...work, reproduced: ran.failed } } : {}
+    // Only once a test file is in the change: a build or lint failure from a typo reproduces nothing.
+    const hasTest = snap.files.some(file => matchesAny(file, cfg.tests))
+    const reproduced = work !== undefined && work.mode === 'bug-fix' && work.reproduced === null && hasTest && !ran.isPassing && ran.infra === null && ran.failed !== null ? { work: { ...work, reproduced: ran.failed } } : {}
 
     return note(
       {

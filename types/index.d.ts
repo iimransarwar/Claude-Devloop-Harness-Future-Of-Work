@@ -150,6 +150,10 @@ export type Evidence = {
   hidden: { file: string; line: number; kind: string }[]
   /** Reverse engineer mode: runs of added lines that match the studied material (absent where not compared). */
   copied?: { file: string; from: number; to: number }[]
+  /** How many studied files the comparison read; 0 means it compared nothing. */
+  compared?: number
+  /** More studied files matched than the comparison reads (400). */
+  isReferenceCapped?: boolean
 }
 
 /** What the person was shown when they approved the spec, kept on the change. */
