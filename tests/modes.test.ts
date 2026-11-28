@@ -1,0 +1,211 @@
+// Work modes (docs/superpowers/specs/2026-11-29-adaptive-mode-design.md):
+// the signals, the suggestion, the rails, the gate rows, and the switch a
+// person approves.
+import { describe, expect, test } from 'claude-code/testing'
+
+import { DEFAULTS, parseConfig } from '../hooks/config'
+import { modeRows, tierFor } from '../hooks/gate'
+import {
+  copiedRuns, isPlanCheckDue, modeNamed, modeWriteRefusal, planSettings, ranNoTests, readPlan, referenceLines, scoreModes, signalsOf, suggestMode, withRails, workOf,
+} from '../hooks/modes'
+import type { Signals } from '../hooks/modes'
+import { classify } from '../hooks/output'
+import { FRESH } from '../hooks/state'
+import type { Loop, Work } from '../types'
+import { change, CONFIG, devloop, edit, prompt, start, world } from './world'
+import type { World } from './world'
+
+const quiet: Signals = { words: '', branch: 'main', changed: [], lines: 0, plan: null, isSpec: false, agents: 0 }
+const best = (s: Partial<Signals>, current: Work['mode'] = 'small-fix') => suggestMode(current, scoreModes(signalsOf({ ...quiet, ...s }, DEFAULTS)), {}, DEFAULTS)
+const work = (w: Partial<Work>): Work => ({ ...workOf(FRESH), ...w })
+const loopWith = (w: Partial<Work>, more: Partial<Loop> = {}): Loop => ({ ...FRESH, work: work(w), changed: ['src/a.ts'], tree: 't1', ...more })
+
+const ON = { ...CONFIG, modes: { ...DEFAULTS.modes, auto: 'suggest' } }
+const workIn = (w: World): Work | undefined => (w.store['loop:/repo'] as { value: Loop }).value.work
+
+describe('signals and suggestions', () => {
+  test('the person\'s words point at a mode, with the reason quoted', () => {
+    expect(best({ words: 'the app crashes on save' })).toMatchObject({ mode: 'bug-fix', why: 'you wrote "crashes"' })
+    expect(best({ words: 'refactor the session store into its own module' })?.mode).toBe('refactor')
+    expect(best({ words: 'prod is down, we need a hotfix now' })?.mode).toBe('hotfix')
+    expect(best({ words: 'study this repo and borrow the features we can use' })?.mode).toBe('reverse')
+    expect(best({ words: 'bump the dependencies to their latest versions' })?.mode).toBe('deps')
+    expect(best({ words: 'go on' })).toBeNull()
+  })
+  test('a plan, the branch and the files weigh too', () => {
+    expect(best({ plan: { path: 'docs/plans/x.md', total: 9 } })).toMatchObject({ mode: 'feature', why: 'plan docs/plans/x.md (9 tasks)' })
+    expect(best({ branch: 'fix/save', words: 'look at the save flow' })).toBeNull()
+    expect(best({ branch: 'fix/save', changed: ['src/a.ts'], words: 'it is broken when saving' })?.why).toContain('branch fix/save')
+    expect(best({ changed: ['package.json', 'package-lock.json'] })?.mode).toBe('deps')
+    expect(best({ changed: ['db/migrations/0042_add_col.sql'] })?.mode).toBe('migration')
+  })
+  test('nothing is suggested away from a spec, to the current mode, or to a declined mode until it weighs twice as much', () => {
+    expect(best({ words: 'the app crashes' }, 'spec')).toBeNull()
+    expect(best({ words: 'the app crashes' }, 'bug-fix')).toBeNull()
+    const scored = scoreModes(signalsOf({ ...quiet, words: 'the app crashes' }, DEFAULTS))
+    expect(suggestMode('small-fix', scored, { 'bug-fix': 4 }, DEFAULTS)).toBeNull()
+    expect(suggestMode('small-fix', scored, { 'bug-fix': 2 }, DEFAULTS)?.mode).toBe('bug-fix')
+  })
+  test('a rail-removing mode is suggested only where modes.relaxable allows it', () => {
+    expect(best({ changed: ['README.md', 'docs/a.md'], words: 'update the docs' })?.mode).toBe('docs')
+    const strict = parseConfig(JSON.stringify({ modes: { relaxable: [] } })).cfg
+    expect(suggestMode('small-fix', scoreModes(signalsOf({ ...quiet, changed: ['README.md'], words: 'update the docs' }, strict)), {}, strict)).toBeNull()
+  })
+  test('a mode is typed by its name or a spelling of it', () => {
+    expect(['bug', 'Bug Fix', 'feature', 'refactor', 'reverse-engineer', 're', 'deps', 'nope'].map(modeNamed)).toEqual(['bug-fix', 'bug-fix', 'feature', 'refactor', 'reverse', 'reverse', 'deps', null])
+  })
+  test('the modes policy is read strictly', () => {
+    const { cfg, errors } = parseConfig(JSON.stringify({ modes: { auto: 'sometimes', plans: 'x', relaxable: ['docs', 'refactor'], modelCalls: 500, other: 1 } }))
+    expect(cfg.modes).toEqual(DEFAULTS.modes)
+    expect(errors).toEqual([
+      'modes.other: unknown field',
+      'modes.auto: expected "suggest", "apply" or "off"; using "suggest"',
+      'modes.modelCalls: expected a whole number from 0 to 100; using 10',
+      'modes.relaxable: expected a list of "docs" and "spike"; using both',
+      'modes.plans: expected a list of globs; using the default',
+    ])
+  })
+})
+
+describe('plans', () => {
+  test('checkbox tasks, or Task headings done once their boxes are ticked', () => {
+    expect(readPlan('# P\n- [x] one\n- [ ] two\n- [x] three')).toMatchObject({ total: 3, done: 2 })
+    const headed = '### Task 1: stub\n- [x] a\n### Task 2: build\n- [x] b\n- [ ] c\n### Task 3: ship\n'
+    expect(readPlan(headed)).toMatchObject({ total: 3, done: 1 })
+    expect(readPlan('- [ ] only one')).toBeNull()
+  })
+  test('the devloop block carries checks, high paths, rounds and a base; a line that does not read is left out', () => {
+    const text = 'x\n```devloop\nverify: [{ "run": "tool/run.sh all", "from": "Task 2" }, "npm run e2e"]\nhigh: ["lib/keys/**"]\nmaxReviewRounds: 3\nbase: 8c080bb9\nnonsense\n```\n'
+    expect(planSettings(text)).toEqual({ verify: [{ run: 'tool/run.sh all', from: 'Task 2' }, { run: 'npm run e2e', from: null }], high: ['lib/keys/**'], maxReviewRounds: 3, base: '8c080bb9' })
+    const plan = readPlan('### Task 1: a\n- [x] x\n### Task 2: b\n- [ ] y\n')
+    expect(plan !== null && isPlanCheckDue({ from: 'Task 2' }, plan)).toBe(false)
+    expect(plan !== null && isPlanCheckDue({ from: 'Task 1' }, plan)).toBe(true)
+  })
+  test('the rails only tighten the policy: every test, the plan\'s due checks, high paths and more rounds', () => {
+    expect(withRails(DEFAULTS, { mode: 'refactor', plan: null }).testing.scope).toBe('full')
+    const plan = { tasks: [{ title: 'Task 1: a', isDone: true }, { title: 'Task 2: b', isDone: false }], settings: { verify: [{ run: 'one', from: 'Task 1' }, { run: 'two', from: 'Task 2' }], high: ['lib/keys/**'], maxReviewRounds: 4, base: null } }
+    const cfg = withRails(DEFAULTS, { mode: 'feature', plan })
+    expect(cfg.verify.map(one => one.run)).toEqual(['one'])
+    expect(cfg.tiers.high).toContain('lib/keys/**')
+    expect(cfg.maxReviewRounds).toBe(4)
+    expect(withRails({ ...DEFAULTS, maxReviewRounds: 5 }, { mode: 'feature', plan: { ...plan, settings: { ...plan.settings, maxReviewRounds: 1 } } }).maxReviewRounds).toBe(5)
+    expect(withRails(DEFAULTS, { mode: 'small-fix', plan })).toBe(DEFAULTS)
+  })
+})
+
+describe('rails on writes, risk and the gate', () => {
+  test('refactor locks test files; reverse engineering keeps product code read-only while investigating', () => {
+    expect(modeWriteRefusal({ mode: 'refactor', phase: null }, 'tests/a.test.ts', DEFAULTS)?.rule).toBe('mode-rails')
+    expect(modeWriteRefusal({ mode: 'refactor', phase: null }, 'src/a.ts', DEFAULTS)).toBeNull()
+    expect(modeWriteRefusal({ mode: 'reverse', phase: 'investigate' }, 'src/a.ts', DEFAULTS)?.reason).toMatch(/read-only until a person approves the ledger/)
+    expect(modeWriteRefusal({ mode: 'reverse', phase: 'investigate' }, '.devloop/investigations/search.md', DEFAULTS)).toBeNull()
+    expect(modeWriteRefusal({ mode: 'reverse', phase: 'rebuild' }, 'src/a.ts', DEFAULTS)).toBeNull()
+  })
+  test('a hotfix or a migration is high risk whatever its paths', () => {
+    expect(tierFor({ ...FRESH, changed: ['docs/a.md'] }, DEFAULTS)).toBe('low')
+    expect(tierFor({ ...FRESH, changed: ['docs/a.md'], work: work({ mode: 'hotfix' }) }, DEFAULTS)).toBe('high')
+    expect(tierFor({ ...FRESH, changed: [], work: work({ mode: 'hotfix' }) }, DEFAULTS)).toBe('none')
+  })
+  test('each mode names what it needs before shipping', () => {
+    expect(modeRows(loopWith({ mode: 'bug-fix' }))[0]).toMatchObject({ label: 'Bug reproduced, then fixed', isMet: false })
+    expect(modeRows(loopWith({ mode: 'bug-fix', reproduced: 'npm test' }, { verify: { ...FRESH.verify, passedOn: { 'npm test': 't1' } } }))[0]?.isMet).toBe(true)
+    expect(modeRows(loopWith({ mode: 'migration' }, { changed: ['db/migrations/0042_up.sql'] }))[0]?.isMet).toBe(false)
+    expect(modeRows(loopWith({ mode: 'migration' }, { changed: ['db/migrations/0042_up.sql', 'db/migrations/0042_down.sql'] }))[0]?.isMet).toBe(true)
+    expect(modeRows(loopWith({ mode: 'release' }, { changed: ['package.json'] }))[0]).toMatchObject({ isMet: false, note: 'still to change: the changelog' })
+    expect(modeRows(loopWith({ mode: 'spike' }))[0]?.isMet).toBe(false)
+    expect(modeRows(loopWith({ mode: 'small-fix' }))).toEqual([])
+  })
+  test('the clean-room row: a run of lines from the studied source is named, short or common lines are not', () => {
+    const ref = referenceLines(['function rank(items) {\n  const scored = items.map(item => score(item))\n  scored.sort((a, b) => b.value - a.value)\n  const top = scored.slice(0, limit)\n  return top.map(one => one.item)\n  // done here\n  const unused = top.filter(one => one.value > 0)\n  log.debug("ranked", top.length)\n}'])
+    const lines = ['  const scored = items.map(item => score(item))', '  scored.sort((a, b) => b.value - a.value)', '  const top = scored.slice(0, limit)', '  return top.map(one => one.item)', '  const unused = top.filter(one => one.value > 0)', '  log.debug("ranked", top.length)']
+    expect(copiedRuns(lines.map((text, n) => ({ file: 'src/rank.ts', line: n + 1, text })), ref)).toEqual([{ file: 'src/rank.ts', from: 1, to: 6 }])
+    expect(copiedRuns(lines.slice(0, 3).map((text, n) => ({ file: 'src/rank.ts', line: n + 1, text })), ref)).toEqual([])
+    const copied = { ...FRESH.evidence, tree: 't1', copied: [{ file: 'src/rank.ts', from: 1, to: 6 }], compared: 1 }
+    expect(modeRows(loopWith({ mode: 'reverse', phase: 'rebuild' }, { evidence: copied }))[1]).toMatchObject({ isMet: false, note: 'src/rank.ts:1-6 match the studied material: write it from the concept instead' })
+  })
+  test('a check that ran no tests is not checked, never a pass', () => {
+    expect(['Ran 0 tests in 0.001s', 'No tests found, exiting with code 0', 'collected 0 items', '12 passing'].map(ranNoTests)).toEqual([true, true, true, false])
+    expect(classify(0, 'Ran 0 tests')).toBe('no-tests')
+    expect(classify(0, '12 passing')).toBe('pass')
+  })
+})
+
+describe('through the hooks', () => {
+  test('a person\'s words bring a suggestion they approve; the agent hears the mode and its rails', async ($, on) => {
+    const w = world(on, ON)
+    await start($)
+    w.answer = 'Switch'
+    await prompt($, 'the login page crashes when I click save')
+    expect(w.questions.some(one => /This looks like bug fix work \(you wrote "crashes"\)/.test(one))).toBe(true)
+    expect(workIn(w)).toMatchObject({ mode: 'bug-fix', isPinned: true })
+    const said = (w.contexts[w.contexts.length - 1] ?? []).join('\n')
+    expect(said).toMatch(/Mode: Bug fix/)
+  })
+  test('kept, it is not asked again for the same words', async ($, on) => {
+    const w = world(on, ON)
+    await start($)
+    w.answer = 'Keep small fix'
+    await prompt($, 'the login page crashes when I click save')
+    await prompt($, 'it still crashes on save')
+    expect(w.questions.filter(one => /bug fix work/.test(one))).toHaveLength(1)
+    expect(workIn(w)?.mode).toBe('small-fix')
+  })
+  test('only a person switches with /devloop mode; the agent is told it is theirs', async ($, on) => {
+    const w = world(on, ON)
+    await start($)
+    expect(await devloop($, 'mode refactor', { kind: 'plugin', name: 'x' })).toMatch(/a person's to switch/)
+    expect(await devloop($, 'mode refactor')).toMatch(/^Mode: Refactor\./)
+    expect(await devloop($, 'mode')).toMatch(/▸ Refactor/)
+    change(w, 'tests/a.test.ts')
+    expect((await edit($, '/repo/tests/a.test.ts')).deny ?? '').toMatch(/Refactor mode locks the tests/)
+  })
+
+  test('a shell write meets the same rails as a file tool (refactor locks tests)', async ($, on) => {
+    const w = world(on, ON)
+    await start($)
+    await devloop($, 'mode refactor')
+    change(w, 'tests/a.test.ts')
+    const ran = await $.tool.call({ tool: 'Bash', command: "sed -i 's/1/2/' tests/a.test.ts" })
+    expect(String(ran.deny ?? (ran as { text?: string }).text ?? '')).toMatch(/Refactor mode locks the tests/)
+  })
+})
+
+describe('fixes from the review of 0.9.0', () => {
+  test('a go run with passing packages and untested ones is a pass; a run of nothing is not', () => {
+    expect(ranNoTests('ok  \tex/a\t0.01s\n?   \tex/b\t[no test files]')).toBe(false)
+    expect(ranNoTests('?   \tex/b\t[no test files]')).toBe(true)
+    expect(ranNoTests('No tests found for project a\nTests: 12 passed, 12 total')).toBe(false)
+  })
+  test('the clean-room row is never met when nothing was compared', () => {
+    const none = { ...FRESH.evidence, tree: 't1', copied: [], compared: 0 }
+    expect(modeRows(loopWith({ mode: 'reverse', phase: 'rebuild' }, { evidence: none }))[1]).toMatchObject({ isMet: false, note: expect.stringMatching(/^nothing to compare with/) })
+    const read = { ...none, compared: 12 }
+    expect(modeRows(loopWith({ mode: 'reverse', phase: 'rebuild' }, { evidence: read }))[1]).toMatchObject({ isMet: true, note: 'no run of lines matches the 12 studied files' })
+  })
+  test('a stored mode adds no rows and no floor while a spec is open', () => {
+    expect(modeRows(loopWith({ mode: 'spike' }, { phase: 'build' }))).toEqual([])
+    expect(tierFor({ ...FRESH, phase: 'build', changed: ['docs/a.md'], work: work({ mode: 'hotfix' }) }, DEFAULTS)).toBe('low')
+  })
+  test('under modes.auto "apply" a switch by itself happens only from small fix, never away from rails', async ($, on) => {
+    const w = world(on, { ...CONFIG, modes: { ...DEFAULTS.modes, auto: 'apply' } })
+    await start($)
+    await devloop($, 'mode refactor')
+    await prompt($, 'add support for exporting albums, then implement the new feature')
+    expect(workIn(w)?.mode).toBe('refactor')
+  })
+  test('a declined permission drops the suggestion: it is not asked at every prompt', async ($, on) => {
+    const w = world(on, ON)
+    await start($)
+    w.answer = 'Switch'
+    let asked = 0
+    w.onAsk = () => {
+      asked += 1
+      w.answer = asked === 1 ? 'Switch' : 'No'
+    }
+    await prompt($, 'study this repo and borrow the features we can use')
+    await prompt($, 'go on')
+    await prompt($, 'go on')
+    expect(workIn(w)?.mode).toBe('small-fix')
+    expect(w.questions.filter(one => /reverse engineer work/.test(one))).toHaveLength(1)
+  })
+})

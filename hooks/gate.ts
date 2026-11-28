@@ -5,6 +5,7 @@
 import type { Loop, Tier } from '../types'
 import type { Config } from './config'
 import { openBlocking } from './findings'
+import { HOTFIX_LIMIT, MODES, hasRollback, releaseParts } from './modes'
 import { backgroundFor, instructionGlobs, matches, matchesAny, stepsFor, tierOf } from './rules'
 import { isTaskStateOnly } from './tasks'
 import { ago, recordOn, runningOn } from './testruns'
@@ -46,8 +47,13 @@ export function tierWithBlast(files: readonly string[], lines: number, cfg: Conf
 }
 
 /** The tier of the loop's change as a policy reads it: the gate passes the base branch's policy. */
-export const tierFor = (loop: Pick<Loop, 'changed' | 'size' | 'spec'>, cfg: Config): Tier =>
-  tierWithBlast(loop.changed, loop.size.lines, cfg, loop.spec)
+export const tierFor = (loop: Pick<Loop, 'changed' | 'size' | 'spec'> & Partial<Pick<Loop, 'work' | 'phase'>>, cfg: Config): Tier => {
+  const tier = tierWithBlast(loop.changed, loop.size.lines, cfg, loop.spec)
+  // A mode with a floor (hotfix, migration) is at least high risk once anything changed; a spec's own tier stands while it is open.
+  const floor = loop.work === undefined || (loop.phase !== undefined && loop.phase !== 'idle') ? null : MODES[loop.work.mode].floor
+
+  return floor === 'high' && tier !== 'none' ? 'high' : tier
+}
 
 // ---------------------------------------------------------------- features
 
@@ -356,6 +362,9 @@ export function reviewRefusal(loop: Loop, cfg: Config, isReviewedHere: boolean):
   if (tier === 'low') {
     return 'This change is low risk, so it needs no review round.'
   }
+  if (loop.work?.mode === 'spike') {
+    return 'Spike mode: an experiment gets no review; switch to the mode the real work needs (/devloop mode) when it is worth keeping.'
+  }
 
   return isReviewedHere ? `This tree was already reviewed in round ${loop.review.round}.` : null
 }
@@ -478,6 +487,9 @@ export function gate(loop: Loop, cfg: Config, facts: GateFacts = NO_FACTS): Chec
     const count = (facts.exposed ?? []).length
     checks.push({ label: 'Check environment', isMet: true, note: `checks could see ${count} credential-shaped variable${count === 1 ? '' : 's'}; /devloop doctor lists them` })
   }
+  if (tier !== 'none') {
+    checks.push(...modeRows(loop))
+  }
 
   return checks
 }
@@ -544,4 +556,69 @@ export function approvers(tier: Tier, cfg: Config): string {
     : n === 1
       ? 'one person other than the author approves and merges'
       : `${n === 2 ? 'two' : n} people approve and merge`
+}
+
+/**
+ * The rows a work mode adds (hooks/modes.ts): each names what the mode
+ * needs before its change ships. None for small fix, feature and spec
+ * builds, whose rows are the gate's own.
+ */
+export function modeRows(loop: Loop): Check[] {
+  const work = loop.work
+  // A spec has its own rows; a stored mode's rows wait until it closes.
+  if (work === undefined || loop.phase !== 'idle') {
+    return []
+  }
+  const out: Check[] = []
+  const passesNow = (run: string): boolean => loop.verify.passedOn[run] === loop.tree && loop.tree !== null
+  switch (work.mode) {
+    case 'bug-fix': {
+      const run = work.reproduced
+      out.push({
+        label: 'Bug reproduced, then fixed',
+        isMet: run !== null && passesNow(run),
+        note: run === null
+          ? 'no check has failed with a test in the change yet: write a test that reproduces the bug and see it fail before fixing it'
+          : passesNow(run) ? `${run} failed with the new test before the fix and passes now` : `${run} reproduced the bug; it must pass on this tree`,
+      })
+      break
+    }
+    case 'migration':
+      out.push({ label: 'Rollback for the migration', isMet: hasRollback(loop.changed), note: hasRollback(loop.changed) ? 'a rollback is in the change' : 'add a down migration or a written rollback step (a changed file named down, rollback or revert)' })
+      break
+    case 'release': {
+      const parts = releaseParts(loop.changed)
+      out.push({ label: 'Version and changelog together', isMet: parts.version && parts.changelog, note: parts.version && parts.changelog ? 'both changed' : `still to change: ${[parts.version ? '' : 'the version', parts.changelog ? '' : 'the changelog'].filter(one => one !== '').join(' and ')}` })
+      break
+    }
+    case 'hotfix': {
+      const isSmall = loop.changed.length <= HOTFIX_LIMIT.files && loop.size.lines <= HOTFIX_LIMIT.lines
+      out.push({ label: 'Hotfix kept small', isMet: true, note: isSmall ? `${loop.changed.length} files, ${loop.size.lines} lines` : `${loop.changed.length} files, ${loop.size.lines} lines: past a hotfix's ${HOTFIX_LIMIT.files} files or ${HOTFIX_LIMIT.lines} lines; bug fix mode fits better` })
+      break
+    }
+    case 'spike':
+      out.push({ label: 'Not a spike', isMet: false, note: 'spike mode: an experiment never ships; switch to the mode the real work needs (/devloop mode) to ship it' })
+      break
+    case 'reverse': {
+      out.push({ label: 'Investigation approved', isMet: work.phase === 'rebuild', note: work.phase === 'rebuild' ? 'rebuilding from the approved ledger' : 'still investigating: a person approves the ledger with /devloop mode rebuild' })
+      const copied = loop.evidence.copied
+      const isScanned = loop.evidence.tree === loop.tree && copied !== undefined
+      // A comparison that read no studied file proves nothing: never met.
+      const compared = loop.evidence.compared ?? 0
+      const cap = loop.evidence.isReferenceCapped === true ? ' (only the first 400 studied files were compared)' : ''
+      out.push({
+        label: 'No code copied from the studied source',
+        isMet: isScanned && compared > 0 && copied.length === 0,
+        note: !isScanned ? 'not compared on this tree yet: it runs with verification'
+          : compared === 0 ? 'nothing to compare with: put the studied material under a modes.references folder (ignored files count), so added lines can be checked against it'
+          : copied.length === 0 ? `no run of lines matches the ${compared} studied files${cap}`
+          : `${copied.slice(0, 4).map(one => `${one.file}:${one.from}-${one.to}`).join(', ')} match the studied material: write it from the concept instead`,
+      })
+      break
+    }
+    default:
+      break
+  }
+
+  return out
 }

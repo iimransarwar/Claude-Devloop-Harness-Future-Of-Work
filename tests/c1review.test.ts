@@ -294,6 +294,19 @@ describe('F10: the briefing is marked sent only when it is; a source over the wh
     expect(said[0]).toMatch(/more has changed \(cold-start briefing/)
     expect(said.filter(one => /devloop cold-start briefing:/.test(one))).toHaveLength(1)
   })
+
+  test('a briefing that never fits is named on two prompts at most, then left to the status tool', async ($, on) => {
+    const w = world(on, { ...CONFIG, context: { budgetTokens: 1 } })
+    await start($)
+    await approved($, w)
+    await $.tool.call({ tool: 'mcp__devloop__devloop_handoff', objective: 'Sign-in with a password, then a second factor', nextStep: 'the second half of the form' })
+    const said: string[] = []
+    for (let i = 0; i < 5; i += 1) {
+      await prompt($)
+      said.push(lastContext(w))
+    }
+    expect(said.filter(one => /cold-start briefing/.test(one)).length).toBeLessThanOrEqual(2)
+  })
 })
 
 // ---------------------------------------------------------------- F11: a re-check of an id that is not open

@@ -16,8 +16,8 @@ import type { Config } from './config'
 import { isAtLimit, isCoveredPass } from './limits'
 import { classify, distill, infraAdvice } from './output'
 import { countFailedRound, reachLimit } from './rounds'
-import { backgroundFor } from './rules'
-import { checkArgv, coveredKeys, credentialNames, keepOutput, loopOf, note, save, snapshot } from './state'
+import { backgroundFor, matchesAny } from './rules'
+import { checkArgv, coveredKeys, credentialNames, keepOutput, loopOf, note, record as recordEvent, save, snapshot } from './state'
 import type { Engine, Place } from './state'
 import { ago } from './testruns'
 
@@ -180,23 +180,35 @@ async function drained(): Promise<void> {
 
 /** Reads the child to its end, then records how it ended, unless it was cancelled. */
 async function life($: Engine, at: Place, cfg: Config, run: string, one: Live): Promise<void> {
-  const chunks: string[] = []
+  let chunks: string[] = []
   // Null: it could not start (its first pull rejects).
   let ended: ProcessSpawnResult | null = null
-  try {
-    const stream = $.process.spawn({ argv: checkArgv(run, cfg.checkEnv), cwd: at.root })
-    one.stream = stream
-    for (;;) {
-      const piece = await stream.next()
-      if (piece.done === true) {
-        ended = piece.value
-        break
+  // A check a person marked flaky (`retries`) runs again on a real failure before the failure counts.
+  const retries = cfg.verify.find(step => step.run === run && step.background === true)?.retries ?? 0
+  for (let attempt = 0; attempt <= retries; attempt += 1) {
+    chunks = []
+    ended = null
+    try {
+      const stream = $.process.spawn({ argv: checkArgv(run, cfg.checkEnv), cwd: at.root })
+      one.stream = stream
+      for (;;) {
+        const piece = await stream.next()
+        if (piece.done === true) {
+          ended = piece.value
+          break
+        }
+        chunks.push(piece.value.text)
       }
-      chunks.push(piece.value.text)
+    } catch (error) {
+      if (!one.isCancelled) {
+        $.ui.log(`devloop: the background check ${run} could not start: ${String(error)}`, { to: 'debug' })
+      }
     }
-  } catch (error) {
-    if (!one.isCancelled) {
-      $.ui.log(`devloop: the background check ${run} could not start: ${String(error)}`, { to: 'debug' })
+    if (one.isCancelled || outcomeOf(ended, chunks.join('')) !== 'fail' || attempt === retries) {
+      if (attempt > 0 && !one.isCancelled && outcomeOf(ended, chunks.join('')) === 'pass') {
+        await recordEvent($, at.root, 'verify-flaky', `flaky:${run}`, 'failed, then passed on a rerun (retries in devloop.json)').catch(() => undefined)
+      }
+      break
     }
   }
   const id = idOf(at.root, run)
@@ -272,7 +284,13 @@ async function finish($: Engine, at: Place, cfg: Config, run: string, one: Live,
       runs: { ...before.verify.runs, [run]: record },
     }
 
-    return note({ ...before, verify, background: Object.fromEntries(Object.entries(before.background).filter(([command]) => command !== run)) }, 'verify', told(run, record), now)
+    // Bug fix mode: a background check that fails on this tree can be the one that reproduced the bug.
+    const work = before.work
+    // Only once a test file is in the change: a failure before any test was written reproduces nothing.
+    const hasTest = before.changed.some(file => matchesAny(file, cfg.tests))
+    const reproduced = work !== undefined && work.mode === 'bug-fix' && work.reproduced === null && hasTest && isHere && outcome === 'fail' ? { work: { ...work, reproduced: run } } : {}
+
+    return note({ ...before, ...reproduced, verify, background: Object.fromEntries(Object.entries(before.background).filter(([command]) => command !== run)) }, 'verify', told(run, record), now)
   })
   await report($, at, cfg, run, record, after, snap.branch, one.isIdle)
 }

@@ -17,6 +17,7 @@ import { testLines } from './testruns'
 import { atLeast, capText, featureCounts, isCapSpent, isStallSpent, NOTHING_TEXT, reviewRefusal, specialistsFor, STALLED_TEXT, tierFor } from './gate'
 import { FRESH } from './fresh'
 import { isSecret, relative } from './rules'
+import { MODES, workOf } from './modes'
 import { bump, coverageNow, git, judgeFeatureCheck, note, policyInForce, readFeatures, record, save, snapshot, snapshotInForce, loopOf, specHash, writeReviewDiff } from './state'
 import type { Engine, Place, Snapshot } from './state'
 import { isAtLimit } from './limits'
@@ -218,6 +219,8 @@ export async function startReview($: Engine, at: Place, isAuto: boolean, isPerso
   const reviewMd = await baseFile($, at, snap.base, 'REVIEW.md')
   const nextId = nextIdOf(loop.findings)
   const tier = tierFor(loop, cfg)
+  // The work mode's own question for the reviewer (a bug fix's root cause, a refactor's unchanged behaviour, …).
+  const modeBrief = MODES[workOf(loop).mode].reviewBrief
   // A small change gets one fast critic: the general reviewer on the fast model, and only the specialists the gate needs.
   const isFast = tier !== 'high' && snap.size.files <= cfg.fastReview.maxFiles && snap.size.lines <= cfg.fastReview.maxLines
   const specialists = specialistsFor(loop, cfg).filter(one => !isFast || one.mode === 'blocking')
@@ -228,7 +231,7 @@ export async function startReview($: Engine, at: Place, isAuto: boolean, isPerso
   const features = Object.entries(loop.features).map(([id, one]) => (one.passes && one.tree === loop.tree ? `✓ feature ${id} passes on this tree` : `✗ feature ${id} not passing on this tree`))
   const tests = [...testLines(loop, cfg, await $.clock.now()), ...features]
   const promptFor = (name: string, one: Reviewer | null): string => reviewPrompt({
-    brief: isFast && one === null ? `${briefOf(one)}\n\n${FAST_BRIEF}` : briefOf(one), reviewMd, spec: loop.spec, base: snap.base, diff, tier, changed: loop.changed, untracked, checks, tests, round, maxRounds: cfg.maxReviewRounds,
+    brief: [isFast && one === null ? `${briefOf(one)}\n\n${FAST_BRIEF}` : briefOf(one), modeBrief].filter(part => part !== '').join('\n\n'), reviewMd, spec: loop.spec, base: snap.base, diff, tier, changed: loop.changed, untracked, checks, tests, round, maxRounds: cfg.maxReviewRounds,
     open: loop.findings.filter(each => each.status === 'open' && each.route === 'fix' && recheckedBy(each) === name), nextId, delta,
   })
   const spawn = async (name: string, one: Reviewer | null): Promise<string | { deny: string }> => {
@@ -631,8 +634,12 @@ export async function maybeReview($: Engine, at: Place, cfg: Config, loop: Loop)
   const isBuilt = loop.phase === 'build' && total > 0 && passing === total && onTree === total && loop.review.status === 'none' && loop.review.cycle.ended !== 'pass'
   const isFix = loop.review.isLooping && loop.review.status !== 'pass' && loop.tree !== null && loop.tree !== loop.review.tree
   // A small fix the agent finished (this stop's checks passed, or none are set) gets its first review without anyone asking; later rounds follow rules 14-15.
-  const isFinished = cfg.reviewOnFinish && loop.phase === 'idle' && loop.tree !== null && atLeast(tierFor(loop, cfg), 'medium') && loop.review.round === 0 && loop.review.status === 'none'
-  if (!isBuilt && !isFix && !isFinished) {
+  // A feature build holds its whole-change review until the plan's last task is done, then starts it by itself on a tree not yet reviewed.
+  const plan = loop.work?.mode === 'feature' ? loop.work.plan : null
+  const isPlanOpen = plan !== null && plan.done < plan.total
+  const isPlanDone = plan !== null && plan.done === plan.total && loop.tree !== null && loop.tree !== loop.review.tree && loop.review.status !== 'running'
+  const isFinished = !isPlanOpen && cfg.reviewOnFinish && loop.phase === 'idle' && loop.tree !== null && atLeast(tierFor(loop, cfg), 'medium') && loop.review.round === 0 && loop.review.status === 'none'
+  if (!isBuilt && !isFix && !isFinished && !isPlanDone) {
     return
   }
   if (reviewRefusal(loop, cfg, await isReviewedHere($, at, cfg, loop)) === null) {

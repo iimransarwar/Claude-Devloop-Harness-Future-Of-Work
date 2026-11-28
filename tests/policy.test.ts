@@ -26,7 +26,7 @@ describe('config', () => {
     const { cfg, errors } = parseConfig(JSON.stringify({
       mode: 'strict',
       verfy: ['npm test'],
-      verify: [{ run: 'npm test', profile: 'slow', when: 'src/**', retries: 2 }, { profile: 'full' }, 7],
+      verify: [{ run: 'npm test', profile: 'slow', when: 'src/**', tries: 2 }, { profile: 'full' }, 7],
       maxFixRounds: -1,
       tiers: { high: 'src/**', medium: [] },
       forbidden: [{ pattern: '(', why: 'x' }, { pattern: 'rm -rf /', why: 'no' }],
@@ -35,7 +35,7 @@ describe('config', () => {
     }))
     expect(errors).toEqual([
       'verfy: unknown field',
-      'verify[0].retries: unknown field',
+      'verify[0].tries: unknown field',
       'verify[0].profile: expected "fast" or "full"; using "fast"',
       'verify[0].when: expected a non-empty list of globs; the check runs on every change',
       'verify[1]: expected a command, or { "run": "<command>", "profile"?, "when"? }; left out',

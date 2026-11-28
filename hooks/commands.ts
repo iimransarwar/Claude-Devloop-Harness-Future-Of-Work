@@ -18,6 +18,7 @@ import type { InstructionFile, LintItem } from './lint'
 import { isCredentialName, isSecretPlace, judgeWrite, liftClause, lintCheck, place, RULES, whereOf } from './rules'
 import { findingsReport, resolveFinding, startReview } from './review'
 import { actorOf, audit, confirm, inputsOf, isFromPerson, keepRecord } from './journal'
+import { modeCommand } from './work'
 import { costStep, EMPTY_COSTS } from './ledger'
 import type { Costs } from './ledger'
 import {
@@ -76,6 +77,7 @@ export const HELP = `/devloop                 where the change stands and what t
 /devloop cache uninstall take it out of your user settings again (a person's call)
 /devloop cache doctor | report [--all] [--days N] [session] | status
                          cache-guard's own setup scan, cost reports and state (a person's; read-only)
+/devloop mode            the work mode and the others devloop knows; /devloop mode <name> switches
 /devloop handoff         append a facts-only handoff entry (kept in the harness's state)
 /devloop handoff show [n]
                          print the last n handoff entries (1 by default)
@@ -527,6 +529,11 @@ async function done($: Engine, at: Place, cfg: Config, e: CommandRunInput): Prom
   }
 
   const kept = isOpenGate ? ['The gate was not green, so this work stays in the next change: its review reads it, measured from the same base.'] : []
+  // Carrying forward: checks a plan added held for this change only; say which, so a person can keep them in devloop.json.
+  const planChecks = loop.work?.plan?.settings?.verify.map(one => one.run) ?? []
+  if (planChecks.length > 0) {
+    kept.push(`The plan added ${planChecks.length === 1 ? 'a check' : 'checks'} for this change only: ${planChecks.map(one => `\`${one}\``).join(', ')}. To keep ${planChecks.length === 1 ? 'it' : 'them'} for later changes, add ${planChecks.length === 1 ? 'it' : 'them'} to devloop.json's verify.`)
+  }
 
   return { text: ['Change closed. The loop is back in small-fix mode; /devloop metrics has the numbers.', ...kept, ...closed.lines, ...(noted === null ? [] : [noted]), ...(shelved === null ? [] : [shelved.text])].join('\n') }
 }
@@ -1180,6 +1187,9 @@ export async function command($: Engine, e: CommandRunInput, turnId: string | nu
       return gateCommand($, at)
     case 'findings':
       return findings($, at, cfg, rest, e)
+    case 'mode':
+      // Anyone may read the mode; only a person switches it (the agent never moves its own rails).
+      return { text: arg.trim() !== '' && !isFromPerson(e) ? 'The mode is a person\'s to switch: suggest it to them, and they type /devloop mode <name>.' : await modeCommand($, at, cfg, arg) }
     case 'done':
       return done($, at, cfg, e)
     case 'allow':

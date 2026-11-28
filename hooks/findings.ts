@@ -131,7 +131,7 @@ export function parseReview(text: string): Parsed {
     // Evidence is the last field; the quote ends somewhere before the problem.
     const evidence = bare(rest[rest.length - 1] ?? '')
     // A reviewer that marks the evidence itself as a person's call ("decision: …") routes it to the person.
-    if (route === 'fix' && /^decision\b\s*[:-]/i.test(evidence)) {
+    if (route === 'fix' && /^(?:decision|inferred)\b\s*[:-]/i.test(evidence)) {
       route = 'decision'
     }
     const readings: Reading[] = []
@@ -538,6 +538,7 @@ Add \`| pre_existing\` when the problem is in code this change did not touch (it
 - The harness checks every quote against the file at that line. A finding whose quote is not there is kept as a note when its severity does not block, and handed to a person when it does: copy the line, do not paraphrase it.
 - A FAIL with no finding in this format cannot be acted on, and goes to a person: put every problem in a finding line.
 - For each open finding you were given, write \`F<n> | resolved\` when the change now handles it, or report it again with the same F<n> when it does not.
+- Say how you know: start the evidence with \`inferred:\` when you reasoned to the problem without seeing it in the code or a result (it goes to a person, never blocks by itself). A claim that something is absent names where you looked ("searched src/ for retries").
 - Which severities block depends on the change's risk; the harness decides the outcome from the findings. Your verdict line is your summary.
 
 Do not report: style, naming or formatting; matters of taste; anything you could not confirm by opening the file; problems in code this change did not touch, unless marked pre_existing; requests for more tests or guards on a property a test already shows in both directions.

@@ -10,7 +10,7 @@ import { checksForChange } from '../hooks/limits'
 import { infraAdvice } from '../hooks/output'
 import { checksFor, NOT_CHECKED_HERE, statelessGate } from '../hooks/portable'
 import { backgroundFor, stepsFor } from '../hooks/rules'
-import { FRESH } from '../hooks/state'
+import { brief, FRESH } from '../hooks/state'
 import { ago, backgroundNotice, testStates } from '../hooks/testruns'
 import type { CheckRecord, Loop } from '../types'
 import { bash, change, CONFIG, devloop, edit, prompt, start, stop, world } from './world'
@@ -325,5 +325,35 @@ describe('the command line leaves background checks to CI or the session (rule 1
     expect(bgRow?.isMet).toBe(true)
     expect(bgRow?.note).toBe(`${NOT_CHECKED_HERE}: slow`)
     expect(rows.find(row => row.label === 'Verification')?.note ?? '').not.toMatch(/slow/)
+  })
+})
+
+describe('a check a person marks flaky (retries)', () => {
+  test('retries is read as 0 to 2, and anything else is named', () => {
+    const { cfg, errors } = parseConfig(JSON.stringify({ verify: [{ run: 'gradle test', retries: 1 }, { run: SLOW, background: true, retries: 2 }, { run: 'x', retries: 5 }] }))
+    expect(cfg.verify).toEqual([{ ...fast('gradle test'), retries: 1 }, { ...bg(SLOW), retries: 2 }, fast('x')])
+    expect(errors).toEqual(['verify[2].retries: expected 0, 1 or 2; no rerun'])
+  })
+  test('a background check that fails once and passes on its rerun records a pass and a flake', async ($, on) => {
+    const w = world(on, { ...BG, verify: ['npm test', { run: SLOW, background: true, retries: 1 }] }); await start($); await stopOn($, w)
+    w.spawns[0]?.finish(1, 'one known flaky test failed')
+    // The rerun starts once the first child's end has been read: let the runtime turn once.
+    const later = (globalThis as unknown as { setTimeout: (fn: () => void, ms: number) => void }).setTimeout
+    await new Promise<void>(resolve => later(resolve, 0))
+    expect(w.spawns.length).toBe(2)
+    w.spawns[1]?.finish(0); await whenSettled()
+    expect(loopIn(w).verify.runs[SLOW]).toMatchObject({ tree: w.tree, outcome: 'pass' })
+  })
+  test('without retries a background failure stands after one run', async ($, on) => {
+    const w = world(on, BG); await start($); await stopOn($, w)
+    w.spawns[0]?.finish(1, 'failed'); await whenSettled()
+    expect(w.spawns.length).toBe(1)
+    expect(loopIn(w).verify.runs[SLOW]).toMatchObject({ outcome: 'fail' })
+  })
+  test('the status line never says verify ok beside a failing background check', async ($, on) => {
+    const w = world(on, BG); await start($); await stopOn($, w)
+    w.spawns[0]?.finish(1, 'failed'); await whenSettled()
+    expect(loopIn(w).verify.status).toBe('pass')
+    expect(brief(loopIn(w))).toMatch(/verify FAILING/)
   })
 })

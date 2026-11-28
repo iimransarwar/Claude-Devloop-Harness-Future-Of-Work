@@ -30,12 +30,13 @@ var BUILTIN_RULE_IDS = [
   "content-rule",
   "tasks",
   "git-hidden",
-  "cache-guard"
+  "cache-guard",
+  "mode-rails"
 ];
 var DEFAULTS = {
   verify: [],
   verifyTimeoutSec: 300,
-  stopTimeoutSec: 60,
+  stopTimeoutSec: 180,
   protected: [
     "devloop.json",
     "REVIEW.md",
@@ -117,7 +118,8 @@ var DEFAULTS = {
   loop: { failedRounds: 6 },
   testing: { scope: "targeted" },
   learning: { auto: "trial", repeats: 3, promoteHits: 3, maxTrial: 20, maxRuns: 3, at: "close" },
-  library: { save: "auto" }
+  library: { save: "auto" },
+  modes: { auto: "suggest", plans: ["docs/**/plans/*.md", "plans/*.md", "PLAN.md"], migrations: ["**/migrations/**", "**/migrate/**", "**/*.sql"], references: ["reference/**"], modelCalls: 10, relaxable: ["docs", "spike"] }
 };
 var BUILTIN_SECRETS = [
   "**/.claude/cache-guard/handoffs",
@@ -188,7 +190,14 @@ function step(v, at, errors) {
     errors.push(`${at}: expected a command, or { "run": "<command>", "profile"?, "when"? }; left out`);
     return null;
   }
-  errors.push(...unknownKeys(v, ["run", "profile", "when", "background"], `${at}.`));
+  errors.push(...unknownKeys(v, ["run", "profile", "when", "background", "retries"], `${at}.`));
+  let retries = 0;
+  if (typeof v.retries === "number" && Number.isInteger(v.retries) && v.retries >= 0 && v.retries <= 2) {
+    retries = v.retries;
+  } else if (v.retries !== undefined) {
+    errors.push(`${at}.retries: expected 0, 1 or 2; no rerun`);
+  }
+  const more = retries > 0 ? { retries } : {};
   let profile = "fast";
   if (v.profile === "full") {
     profile = "full";
@@ -202,12 +211,12 @@ function step(v, at, errors) {
     errors.push(`${at}.when: expected a non-empty list of globs; the check runs on every change`);
   }
   if (v.background === true) {
-    return { run: v.run, profile, when, background: true };
+    return { run: v.run, profile, when, background: true, ...more };
   }
   if (v.background !== undefined && v.background !== false) {
     errors.push(`${at}.background: expected true or false; it runs in the foreground`);
   }
-  return { run: v.run, profile, when };
+  return { run: v.run, profile, when, ...more };
 }
 function forbidden(v, errors) {
   if (v === undefined) {
@@ -605,6 +614,47 @@ function learning(v, errors) {
   }
   return { auto, repeats, promoteHits, maxTrial, maxRuns, at };
 }
+function modes(v, errors) {
+  const d = DEFAULTS.modes;
+  if (v === undefined) {
+    return d;
+  }
+  if (!isObject(v)) {
+    errors.push("modes: expected an object; using the defaults");
+    return d;
+  }
+  errors.push(...unknownKeys(v, ["auto", "plans", "migrations", "references", "modelCalls", "relaxable"], "modes."));
+  const globs = (key) => {
+    const x = v[key];
+    if (x === undefined) {
+      return d[key];
+    }
+    if (isStrings(x)) {
+      return x;
+    }
+    errors.push(`modes.${key}: expected a list of globs; using the default`);
+    return d[key];
+  };
+  let auto = d.auto;
+  if (v.auto === "suggest" || v.auto === "apply" || v.auto === "off") {
+    auto = v.auto;
+  } else if (v.auto !== undefined) {
+    errors.push('modes.auto: expected "suggest", "apply" or "off"; using "suggest"');
+  }
+  let modelCalls = d.modelCalls;
+  if (typeof v.modelCalls === "number" && Number.isInteger(v.modelCalls) && v.modelCalls >= 0 && v.modelCalls <= 100) {
+    modelCalls = v.modelCalls;
+  } else if (v.modelCalls !== undefined) {
+    errors.push("modes.modelCalls: expected a whole number from 0 to 100; using 10");
+  }
+  let relaxable = d.relaxable;
+  if (Array.isArray(v.relaxable) && v.relaxable.every((one) => one === "docs" || one === "spike")) {
+    relaxable = v.relaxable;
+  } else if (v.relaxable !== undefined) {
+    errors.push('modes.relaxable: expected a list of "docs" and "spike"; using both');
+  }
+  return { auto, plans: globs("plans"), migrations: globs("migrations"), references: globs("references"), modelCalls, relaxable };
+}
 function library(v, errors) {
   if (v === undefined) {
     return DEFAULTS.library;
@@ -730,7 +780,8 @@ function parseConfig(text) {
     loop: loopLimit(raw.loop, errors),
     testing: testing(raw.testing, errors),
     learning: learning(raw.learning, errors),
-    library: library(raw.library, errors)
+    library: library(raw.library, errors),
+    modes: modes(raw.modes, errors)
   };
   return { cfg, isParsed: true, errors, unused: [...RESERVED, ...RETIRED].filter((key) => (key in raw)) };
 }
@@ -2977,7 +3028,8 @@ var RULES = [
   "content-rule",
   "tasks",
   "git-hidden",
-  "cache-guard"
+  "cache-guard",
+  "mode-rails"
 ];
 var isHeldBy = (rule, cfg) => isAlwaysHeld(rule) || cfg.mode === "enforce" && (rule !== "tasks" || cfg.tasks.integrate === "enforce");
 var BUILTIN_INSTRUCTIONS = ["checklists/**"];
@@ -4081,6 +4133,7 @@ function judgeIn(command, cfg, loop, where, reading) {
       const reached = reach(spelled, segment, lineLinksHere, where, lookup);
       for (const placed of reached.places) {
         add(judgeWrite(placed, cfg, loop, where, true));
+        add(modeWriteRefusal(loop.phase === "idle" ? loop.work : null, placed.rel, cfg));
         if (where.tasks !== undefined && placed.rel !== null) {
           add(tasksShellWriteRefusal(placed.rel, where.tasks, where));
         }
@@ -4327,6 +4380,19 @@ function stepsFor(steps, profile, changed) {
   return steps.filter((one) => one.background !== true && (profile === "full" || one.profile === "fast") && isApplying(one, changed));
 }
 var backgroundFor = (steps, changed) => steps.filter((one) => one.background === true && isApplying(one, changed));
+var LEDGER_DIR = ".devloop/investigations/";
+function modeWriteRefusal(work, rel, cfg) {
+  if (work === null || work === undefined || rel === null || rel === "") {
+    return null;
+  }
+  if (work.mode === "refactor" && matchesAny(rel, cfg.tests)) {
+    return { rule: "mode-rails", reason: `Refactor mode locks the tests: ${rel} is a test file, and a refactor that needs its tests changed has changed behaviour. Make the code pass the tests as they are; if the behaviour change is wanted, say so and stop: a person can switch the mode (/devloop mode) or allow it for one turn with /devloop allow ${rel}.` };
+  }
+  if (work.mode === "reverse" && work.phase !== "rebuild" && !rel.startsWith(LEDGER_DIR) && !matchesAny(rel, cfg.modes.references)) {
+    return { rule: "mode-rails", reason: `Reverse engineer mode is investigating: product code is read-only until a person approves the ledger (/devloop mode rebuild). Keep findings in ${LEDGER_DIR}<name>.md, each marked observed, inferred or unknown with its evidence.` };
+  }
+  return null;
+}
 
 // hooks/contentrules.ts
 function addedLines(before, after) {
@@ -4398,6 +4464,146 @@ function contentReason(hit, path) {
 // hooks/findings.ts
 var openBlocking = (findings, reviewer) => findings.filter((one) => one.status === "open" && one.isBlocking && (reviewer === undefined || one.reviewer === reviewer));
 
+// hooks/modes.ts
+var MODES = {
+  "small-fix": {
+    label: "Small fix",
+    summary: "a typo, a config value, a one-function change",
+    rails: "the usual checks at each stop, a fast review for medium risk",
+    isRelaxing: false,
+    floor: null,
+    isFullTests: false,
+    isTestLocked: false,
+    reviewBrief: ""
+  },
+  "bug-fix": {
+    label: "Bug fix",
+    summary: "something that should work and does not",
+    rails: "reproduce it first: a check that fails before the fix and passes after it; the reviewer asks whether the root cause was fixed",
+    isRelaxing: false,
+    floor: null,
+    isFullTests: false,
+    isTestLocked: false,
+    reviewBrief: "This is a bug fix. Judge whether the root cause was fixed, not only the symptom, and whether the same fault sits elsewhere in the code. A fix with no test that reproduces the bug is a finding."
+  },
+  feature: {
+    label: "Feature build",
+    summary: "new behaviour built from a plan",
+    rails: "progress from the plan; the whole-change review waits until every task is done",
+    isRelaxing: false,
+    floor: null,
+    isFullTests: false,
+    isTestLocked: false,
+    reviewBrief: ""
+  },
+  spec: {
+    label: "Spec build",
+    summary: "work with acceptance criteria a person approved",
+    rails: "each feature has its own check; tests are locked after approval",
+    isRelaxing: false,
+    floor: null,
+    isFullTests: false,
+    isTestLocked: false,
+    reviewBrief: ""
+  },
+  refactor: {
+    label: "Refactor",
+    summary: "new structure, the same behaviour",
+    rails: "test files are locked (a refactor that needs its tests changed has changed behaviour); every test runs; the reviewer looks for behaviour and interface changes",
+    isRelaxing: false,
+    floor: null,
+    isFullTests: true,
+    isTestLocked: true,
+    reviewBrief: "This is a refactor: behaviour must not change. Report any behaviour change, and any change to a public interface (exported names, routes, schemas, flags, file formats), as a finding."
+  },
+  hotfix: {
+    label: "Hotfix",
+    summary: "an urgent fix to something already released",
+    rails: "high risk whatever the paths; kept small (past 5 files or 150 lines devloop suggests bug fix mode); the review asks what would roll it back",
+    isRelaxing: false,
+    floor: "high",
+    isFullTests: false,
+    isTestLocked: false,
+    reviewBrief: "This is a hotfix to released code. Keep to what is needed for the fix; report anything else as a finding. Say what would roll it back."
+  },
+  deps: {
+    label: "Dependency upgrade",
+    summary: "bumping libraries, the runtime or the toolchain",
+    rails: "every test runs; the reviewer looks for breaking changes in the versions bumped; a new dependency is flagged for a person",
+    isRelaxing: false,
+    floor: null,
+    isFullTests: true,
+    isTestLocked: false,
+    reviewBrief: "This is a dependency upgrade. Look for breaking changes the versions bring (changelogs in the repository, renamed or removed APIs in use). Report a newly added dependency, as opposed to an upgraded one, for a person (decision)."
+  },
+  migration: {
+    label: "Migration",
+    summary: "a change to stored data or its schema",
+    rails: "high risk; a rollback (a down migration or a written rollback step) must exist; the reviewer checks for data loss and locking",
+    isRelaxing: false,
+    floor: "high",
+    isFullTests: false,
+    isTestLocked: false,
+    reviewBrief: "This is a data or schema migration. Check for data loss, long locks on large tables, the order of deploy steps, and whether the rollback really undoes it."
+  },
+  docs: {
+    label: "Docs",
+    summary: "documentation only",
+    rails: "documentation is low risk, so it needs no review; the mode ends by itself (back to small fix) once a code file changes",
+    isRelaxing: true,
+    floor: null,
+    isFullTests: false,
+    isTestLocked: false,
+    reviewBrief: ""
+  },
+  spike: {
+    label: "Spike",
+    summary: "a throwaway experiment to learn something",
+    rails: "no review while working, and never shippable to the default branch",
+    isRelaxing: true,
+    floor: null,
+    isFullTests: false,
+    isTestLocked: false,
+    reviewBrief: ""
+  },
+  release: {
+    label: "Release",
+    summary: "cutting a version",
+    rails: "every test and regression check; the version and the changelog change together; the tag stays a person's",
+    isRelaxing: false,
+    floor: null,
+    isFullTests: true,
+    isTestLocked: false,
+    reviewBrief: "This is a release. Check that the version and the changelog agree, and that nothing but release work is in the change."
+  },
+  reverse: {
+    label: "Reverse engineer",
+    summary: "understand how something works, then build your own version from the concepts",
+    rails: "investigate first (product code read-only; a ledger of observed, inferred and unknown findings), rebuild once a person approves it, with parity checks; code copied from the studied source is a gate row",
+    isRelaxing: false,
+    floor: null,
+    isFullTests: false,
+    isTestLocked: false,
+    reviewBrief: "This change rebuilds behaviour studied elsewhere. Report code that looks copied from the studied source rather than written from its concepts, and behaviour the parity checks do not cover."
+  }
+};
+var MODE_NAMES = Object.keys(MODES);
+var ROLLBACK = /(?:^|[/_.-])(?:down|rollback|revert|undo)(?:[/_.-]|$)/i;
+var CHANGELOG = /(?:^|\/)(?:CHANGELOG|CHANGES|HISTORY|RELEASE[-_ ]?NOTES)(?:\.[a-z]+)?$/i;
+var VERSION_FILE = /(?:^|\/)(?:package\.json|plugin\.json|pyproject\.toml|Cargo\.toml|pubspec\.yaml|setup\.(?:py|cfg)|VERSION|version\.(?:txt|ts|js|py)|.*\.gradle(?:\.kts)?|gradle\.properties|.*\.podspec|.*\.csproj|Info\.plist)$/;
+function hasRollback(changed) {
+  return changed.some((file) => ROLLBACK.test(file));
+}
+function releaseParts(changed) {
+  return { version: changed.some((file) => VERSION_FILE.test(file)), changelog: changed.some((file) => CHANGELOG.test(file)) };
+}
+var HOTFIX_LIMIT = { files: 5, lines: 150 };
+function ranNoTests(output) {
+  const saysNone = /\b(?:Ran 0 tests|0 tests? (?:ran|run|passed|executed)|No tests (?:found|ran|to run|were found|collected)|collected 0 items|no test files|0 passing|Tests: +0 total|0 examples, 0 failures)\b/i.test(output);
+  const saysSome = /\b[1-9]\d*\s+(?:passed|passing|tests? (?:passed|ran|run)|examples?)\b|^ok\s+\S|\bRan [1-9]\d* tests?\b|\bTests: +[1-9]\d* (?:passed|total)\b/im.test(output);
+  return saysNone && !saysSome;
+}
+
 // hooks/output.ts
 var ANSI = /\u001b\[[0-?]*[ -/]*[@-~]|\u001b\][^\u0007]*\u0007/g;
 var stripAnsi = (text) => text.replace(ANSI, "");
@@ -4440,7 +4646,7 @@ function hash(text) {
 var digest = (text) => hash(text);
 function classify(code, _output = "") {
   if (code === 0) {
-    return "pass";
+    return ranNoTests(_output) ? "no-tests" : "pass";
   }
   if (code === 127 || code === 126) {
     return "not-found";
@@ -4462,6 +4668,8 @@ function infraAdvice(command, outcome, timeoutSec, isBackground = false) {
         return `\`${command}\` stopped before it finished (exit 124: its own time limit, not devloop's). Check the command's own timeout; no code change to the work fixes this.`;
       }
       return `\`${command}\` did not finish within ${timeoutSec}s, so devloop stopped waiting. Mark it "background": true in devloop.json: it then runs without holding anyone up, with no time limit. No code change to the work fixes this.`;
+    case "no-tests":
+      return `\`${command}\` exited 0 but says it ran no tests, so it proves nothing: check its test path or filter. No code change to the work fixes this.`;
     case "killed":
       return `\`${command}\` was killed before it finished (out of memory, or stopped by the system). Free resources or rerun it; no code change to the work fixes this.`;
     default:
@@ -4508,7 +4716,11 @@ function tierWithBlast(files, lines, cfg, spec = null) {
   const tier = tierOf(files, cfg, files.some((file) => matchesAny(file, cfg.tests)), spec);
   return blastReasons(files, lines, cfg).length > 0 ? raise(tier) : tier;
 }
-var tierFor = (loop, cfg) => tierWithBlast(loop.changed, loop.size.lines, cfg, loop.spec);
+var tierFor = (loop, cfg) => {
+  const tier = tierWithBlast(loop.changed, loop.size.lines, cfg, loop.spec);
+  const floor = loop.work === undefined || loop.phase !== undefined && loop.phase !== "idle" ? null : MODES[loop.work.mode].floor;
+  return floor === "high" && tier !== "none" ? "high" : tier;
+};
 function featureCounts(loop) {
   const all = Object.values(loop.features);
   const passing = all.filter((one) => one.passes);
@@ -4743,6 +4955,9 @@ function gate(loop, cfg, facts = NO_FACTS) {
     const count = (facts.exposed ?? []).length;
     checks.push({ label: "Check environment", isMet: true, note: `checks could see ${count} credential-shaped variable${count === 1 ? "" : "s"}; /devloop doctor lists them` });
   }
+  if (tier !== "none") {
+    checks.push(...modeRows(loop));
+  }
   return checks;
 }
 function regressionRow(loop, regressions) {
@@ -4780,6 +4995,57 @@ var approvalsFor = (tier, cfg) => tier === "none" ? 0 : cfg.approvals[tier];
 function approvers(tier, cfg) {
   const n = approvalsFor(tier, cfg);
   return n === 0 ? "merge once the gate is green" : n === 1 ? "one person other than the author approves and merges" : `${n === 2 ? "two" : n} people approve and merge`;
+}
+function modeRows(loop) {
+  const work = loop.work;
+  if (work === undefined || loop.phase !== "idle") {
+    return [];
+  }
+  const out = [];
+  const passesNow = (run) => loop.verify.passedOn[run] === loop.tree && loop.tree !== null;
+  switch (work.mode) {
+    case "bug-fix": {
+      const run = work.reproduced;
+      out.push({
+        label: "Bug reproduced, then fixed",
+        isMet: run !== null && passesNow(run),
+        note: run === null ? "no check has failed with a test in the change yet: write a test that reproduces the bug and see it fail before fixing it" : passesNow(run) ? `${run} failed with the new test before the fix and passes now` : `${run} reproduced the bug; it must pass on this tree`
+      });
+      break;
+    }
+    case "migration":
+      out.push({ label: "Rollback for the migration", isMet: hasRollback(loop.changed), note: hasRollback(loop.changed) ? "a rollback is in the change" : "add a down migration or a written rollback step (a changed file named down, rollback or revert)" });
+      break;
+    case "release": {
+      const parts = releaseParts(loop.changed);
+      out.push({ label: "Version and changelog together", isMet: parts.version && parts.changelog, note: parts.version && parts.changelog ? "both changed" : `still to change: ${[parts.version ? "" : "the version", parts.changelog ? "" : "the changelog"].filter((one) => one !== "").join(" and ")}` });
+      break;
+    }
+    case "hotfix": {
+      const isSmall = loop.changed.length <= HOTFIX_LIMIT.files && loop.size.lines <= HOTFIX_LIMIT.lines;
+      out.push({ label: "Hotfix kept small", isMet: true, note: isSmall ? `${loop.changed.length} files, ${loop.size.lines} lines` : `${loop.changed.length} files, ${loop.size.lines} lines: past a hotfix's ${HOTFIX_LIMIT.files} files or ${HOTFIX_LIMIT.lines} lines; bug fix mode fits better` });
+      break;
+    }
+    case "spike":
+      out.push({ label: "Not a spike", isMet: false, note: "spike mode: an experiment never ships; switch to the mode the real work needs (/devloop mode) to ship it" });
+      break;
+    case "reverse": {
+      out.push({ label: "Investigation approved", isMet: work.phase === "rebuild", note: work.phase === "rebuild" ? "rebuilding from the approved ledger" : "still investigating: a person approves the ledger with /devloop mode rebuild" });
+      const copied = loop.evidence.copied;
+      const isScanned = loop.evidence.tree === loop.tree && copied !== undefined;
+      const compared = loop.evidence.compared ?? 0;
+      const cap = loop.evidence.isReferenceCapped === true ? " (only the first 400 studied files were compared)" : "";
+      out.push({
+        label: "No code copied from the studied source",
+        isMet: isScanned && compared > 0 && copied.length === 0,
+        note: !isScanned ? "not compared on this tree yet: it runs with verification" : compared === 0 ? "nothing to compare with: put the studied material under a modes.references folder (ignored files count), so added lines can be checked against it" : copied.length === 0 ? `no run of lines matches the ${compared} studied files${cap}` : `${copied.slice(0, 4).map((one) => `${one.file}:${one.from}-${one.to}`).join(", ")} match the studied material: write it from the concept instead`
+      });
+      break;
+    }
+    default:
+      break;
+  }
+  return out;
 }
 
 // hooks/weaken.ts
@@ -5038,7 +5304,7 @@ function pushSends(committable, sent, seen = { hidden: [], differs: [], differCo
 }
 
 // hooks/records.ts
-var HARNESS_VERSION = "0.8.1";
+var HARNESS_VERSION = "0.9.0";
 var str = (maxLength = 300) => ({ type: "string", maxLength });
 var text = (maxLength = 300) => ({ type: "string", maxLength });
 var nullableText = (maxLength = 300) => ({ type: ["string", "null"], maxLength });

@@ -32,7 +32,9 @@ import { isSecretPattern, namesDefaultSecret, resolvedWriteRefusals } from './en
 import { guardNow, handoffFor } from './cachecmd'
 import { finishEval, historyOf } from './evals'
 import { foldInbox, heartbeat, stampCall, stampPrompt, stampStop } from './portability'
-import { backstop, firstLine, groundingMode, isLook, isQuestionOfFact, NUDGE } from './grounding'
+import { backstop, firstLine, groundingMode, isLook, isQuestionOfFact, NUDGE, ownWords } from './grounding'
+import { askPending, modeCommand, modeLine, notePlan, weigh, workOf } from './work'
+import { modeWriteRefusal } from './modes'
 import { checksForChange, isAtLimit, limitLines, NO_LIMIT } from './limits'
 import { countFailedRound, limitNow, notePassing, reachLimit } from './rounds'
 import { audit, auditOf, isFromPerson, keepRecord, listOf, meterCost } from './journal'
@@ -484,6 +486,8 @@ const fresh = () => ({
     emitted: {} as Emitted,
     isCompacted: false,
     isBriefed: false,
+    /** Prompts the briefing did not fit: after two it counts as told. */
+    briefingTries: 0,
     /** The response time an idle-gap toast was given for, so it is given once per gap. */
     idleToldFor: null as number | null,
     /** Whether this thread's system prompt carries the section, as kept in plugin state by session id (F6). */
@@ -1071,6 +1075,9 @@ export const register: Register = on => {
     }
     const cfg = policy.cfg
     const loop = await save($, at.root, before => ({ ...before, verify: { ...before.verify, rounds: 0, blockedTree: null }, blocked: null, refusals: { rule: '', count: 0 } }))
+    // Work modes: the person's own words weigh the modes, and a suggestion waiting is asked now, while the person is here.
+    await weigh($, at, cfg, ownWords(e.text)).catch(() => undefined)
+    const switched = await askPending($, at).catch(() => null)
     // Grounding (DESIGN 4.15): a person's question of fact gets one line of context, and its stop the backstop.
     const isQuestion = groundingMode(cfg) !== 'off' && isQuestionOfFact(e.text, cfg.grounding.also, cfg.grounding.never)
     live.grounding = { ...live.grounding, turn: null, isPending: true, isQuestion, prompt: firstLine(e.text), looks: 0, isRefused: false, isDone: false, startTree: live.lastStopTree ?? loop.tree }
@@ -1088,6 +1095,7 @@ export const register: Register = on => {
       live.thread.sessionId = sessionId
       live.thread.emitted = {}
       live.thread.isBriefed = false
+      live.thread.briefingTries = 0
     }
     live.thread.isCompacted = false
     const now = await $.clock.now()
@@ -1114,6 +1122,12 @@ export const register: Register = on => {
     const sources: Source[] = []
     sources.push({ key: 'policy-errors', label: 'policy errors', priority: 0, text: at.errors.length > 0 ? `devloop.json has problems a person must fix (the gate stays shut until then): ${at.errors.slice(0, 4).join('; ')}` : null })
     sources.push({ key: 'status', label: 'status', priority: 0, text: isOpen ? brief(loop) : null })
+    // The work mode and its rails: sent when it changes; a switch just made is said once.
+    const workNow = workOf(await loopOf($))
+    // Reverse engineering: REA's tools, when connected, are the ones to investigate with; when not, the person can add them.
+    const rea = workNow.mode === 'reverse' ? ((await $.tool.list().catch(() => [])).some(one => /^mcp__(?:plugin_)?[\w-]*rea[\w-]*__/i.test(one.name)) ? ' REA\'s tools are connected: investigate with them and cite their Evidence IDs in the ledger.' : ' REA (github.com/morluto/rea) is not connected; the person can add it with `npx rea-agents setup`, run outside this project.') : ''
+    sources.push({ key: 'mode', label: 'mode', priority: 2, text: workNow.mode === 'spec' || (workNow.mode === 'small-fix' && workNow.pending === null) ? null : `${modeLine(workNow)}${rea}` })
+    sources.push({ key: 'mode-switch', label: 'mode switched', priority: 0, text: switched, isEphemeral: true })
     sources.push({ key: 'policy', label: 'policy', priority: 1, text: policyFacts(cfg, modeInForce(at) === 'observe' ? 'observe' : 'enforce') })
     // The checks that apply to the files this change touched (DESIGN 4.16, decision 6).
     sources.push({ key: 'checks', label: 'checks for what you changed', priority: 1, text: checksForChange(cfg, loop.changed) })
@@ -1141,8 +1155,12 @@ export const register: Register = on => {
     sources.push({ key: 'pressure', label: 'context', priority: 0, text: note, isEphemeral: true })
     const out = deltas(sources, live.thread.emitted, cfg.context.budgetTokens, isReset)
     live.thread.emitted = out.emitted
+    // Told once per thread: when it is sent, or after two prompts it did not fit (devloop_status reads it then), never on every prompt.
     if (out.deltas.some(one => one.key === 'briefing')) {
       live.thread.isBriefed = true
+    } else if (sources.some(one => one.key === 'briefing')) {
+      live.thread.briefingTries += 1
+      live.thread.isBriefed = live.thread.briefingTries >= 2
     }
 
     const added = [...(out.text === null ? [] : [out.text]), ...(isQuestion ? [`devloop: ${NUDGE}`] : [])]
@@ -1317,6 +1335,11 @@ export const register: Register = on => {
           const isTest = isOptedIn && !isEval && !isReviewer && spelled.rel !== null && spelled.rel !== '' && matchesAny(spelled.rel, cfg.tests)
           const rel = spelled.rel ?? ''
           const isExempt = loop.allow.some(one => one.kind === 'path' && matches(rel, one.value))
+          // The work mode's write rails (hooks/modes.ts): refactor locks the tests, reverse engineering's investigation keeps product code read-only.
+          const railed = isOptedIn && !isEval && !isReviewer && !isExempt ? modeWriteRefusal(loop.phase === 'idle' ? loop.work : null, spelled.rel, cfg) : null
+          if (railed !== null) {
+            refusals.push(railed)
+          }
           const exists = isTest ? await $.fs.exists(spelled.abs ?? file).catch(() => true) : true
           // A new test file while building weakens nothing a person approved: Write may create one.
           if (isTest && tool === 'Write' && loop.phase === 'build' && !exists && !(rel in (loop.testHashes ?? {}))) {
@@ -1580,6 +1603,10 @@ export const register: Register = on => {
       // The module judged this call: the classic hook beneath stands down when it finds the stamp (D1).
       await stampCall($, e.tool_use_id).catch(() => undefined)
       const ran = await next(e)
+      // A plan the agent read or wrote becomes the plan in use (work modes).
+      if (isOptedIn && isFile && !isReviewer && ran.deny === undefined && ran.isError !== true) {
+        await notePlan($, at, cfg, path).catch(() => undefined)
+      }
       if (isOptedIn && !isReviewer && ran.deny === undefined && ran.isError !== true && contentHits.length > 0) {
         // A note rule's hit is recorded; a ratchet's baseline falls with a file's count.
         await (async () => {
@@ -1999,6 +2026,10 @@ export const register: Register = on => {
     const isSameTurn = current === lastStopTurn
     if (!isPersonTurn && !isSameTurn && e.stop_hook_active !== true && snap.tree !== null && snap.tree === lastStopTree) {
       return below
+    }
+    // Work modes: the tree's signals (files, size, plan, agents) are weighed at each stop; a suggestion waits for the person's next prompt.
+    if (snap.tree !== lastStopTree) {
+      await weigh($, at, first.cfg, '').catch(() => undefined)
     }
     // Grounding's backstop (DESIGN 4.15) runs before the ordinary stop gate and never replaces it: a refusal ends this stop
     // here, and the next stop is judged in full. Its catch lets the stop through: it is advice about an answer, not a guard
