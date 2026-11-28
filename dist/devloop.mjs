@@ -188,7 +188,14 @@ function step(v, at, errors) {
     errors.push(`${at}: expected a command, or { "run": "<command>", "profile"?, "when"? }; left out`);
     return null;
   }
-  errors.push(...unknownKeys(v, ["run", "profile", "when", "background"], `${at}.`));
+  errors.push(...unknownKeys(v, ["run", "profile", "when", "background", "retries"], `${at}.`));
+  let retries = 0;
+  if (typeof v.retries === "number" && Number.isInteger(v.retries) && v.retries >= 0 && v.retries <= 2) {
+    retries = v.retries;
+  } else if (v.retries !== undefined) {
+    errors.push(`${at}.retries: expected 0, 1 or 2; no rerun`);
+  }
+  const more = retries > 0 ? { retries } : {};
   let profile = "fast";
   if (v.profile === "full") {
     profile = "full";
@@ -202,12 +209,12 @@ function step(v, at, errors) {
     errors.push(`${at}.when: expected a non-empty list of globs; the check runs on every change`);
   }
   if (v.background === true) {
-    return { run: v.run, profile, when, background: true };
+    return { run: v.run, profile, when, background: true, ...more };
   }
   if (v.background !== undefined && v.background !== false) {
     errors.push(`${at}.background: expected true or false; it runs in the foreground`);
   }
-  return { run: v.run, profile, when };
+  return { run: v.run, profile, when, ...more };
 }
 function forbidden(v, errors) {
   if (v === undefined) {
@@ -5038,7 +5045,7 @@ function pushSends(committable, sent, seen = { hidden: [], differs: [], differCo
 }
 
 // hooks/records.ts
-var HARNESS_VERSION = "0.8.1";
+var HARNESS_VERSION = "0.8.2";
 var str = (maxLength = 300) => ({ type: "string", maxLength });
 var text = (maxLength = 300) => ({ type: "string", maxLength });
 var nullableText = (maxLength = 300) => ({ type: ["string", "null"], maxLength });

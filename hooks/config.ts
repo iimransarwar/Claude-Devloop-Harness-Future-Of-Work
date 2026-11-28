@@ -16,6 +16,12 @@ export type Step = {
    * present only on a background check.
    */
   background?: true
+  /**
+   * Reruns a failing check gets before its failure counts (0-2): for a check a
+   * person knows is flaky. A pass on a rerun is recorded as a flake. The key
+   * is present only when set above 0.
+   */
+  retries?: number
 }
 
 /** A specialist reviewer: started beside the general one when a changed file matches `when`. */
@@ -392,7 +398,14 @@ function step(v: unknown, at: string, errors: string[]): Step | null {
 
     return null
   }
-  errors.push(...unknownKeys(v, ['run', 'profile', 'when', 'background'], `${at}.`))
+  errors.push(...unknownKeys(v, ['run', 'profile', 'when', 'background', 'retries'], `${at}.`))
+  let retries = 0
+  if (typeof v.retries === 'number' && Number.isInteger(v.retries) && v.retries >= 0 && v.retries <= 2) {
+    retries = v.retries
+  } else if (v.retries !== undefined) {
+    errors.push(`${at}.retries: expected 0, 1 or 2; no rerun`)
+  }
+  const more = retries > 0 ? { retries } : {}
   let profile: Profile = 'fast'
   if (v.profile === 'full') {
     profile = 'full'
@@ -406,13 +419,13 @@ function step(v: unknown, at: string, errors: string[]): Step | null {
     errors.push(`${at}.when: expected a non-empty list of globs; the check runs on every change`)
   }
   if (v.background === true) {
-    return { run: v.run, profile, when, background: true }
+    return { run: v.run, profile, when, background: true, ...more }
   }
   if (v.background !== undefined && v.background !== false) {
     errors.push(`${at}.background: expected true or false; it runs in the foreground`)
   }
 
-  return { run: v.run, profile, when }
+  return { run: v.run, profile, when, ...more }
 }
 
 function forbidden(v: unknown, errors: string[]): Forbidden[] {

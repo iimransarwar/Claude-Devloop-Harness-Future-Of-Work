@@ -484,6 +484,8 @@ const fresh = () => ({
     emitted: {} as Emitted,
     isCompacted: false,
     isBriefed: false,
+    /** Prompts the briefing did not fit: after two it counts as told. */
+    briefingTries: 0,
     /** The response time an idle-gap toast was given for, so it is given once per gap. */
     idleToldFor: null as number | null,
     /** Whether this thread's system prompt carries the section, as kept in plugin state by session id (F6). */
@@ -1088,6 +1090,7 @@ export const register: Register = on => {
       live.thread.sessionId = sessionId
       live.thread.emitted = {}
       live.thread.isBriefed = false
+      live.thread.briefingTries = 0
     }
     live.thread.isCompacted = false
     const now = await $.clock.now()
@@ -1141,8 +1144,12 @@ export const register: Register = on => {
     sources.push({ key: 'pressure', label: 'context', priority: 0, text: note, isEphemeral: true })
     const out = deltas(sources, live.thread.emitted, cfg.context.budgetTokens, isReset)
     live.thread.emitted = out.emitted
+    // Told once per thread: when it is sent, or after two prompts it did not fit (devloop_status reads it then), never on every prompt.
     if (out.deltas.some(one => one.key === 'briefing')) {
       live.thread.isBriefed = true
+    } else if (sources.some(one => one.key === 'briefing')) {
+      live.thread.briefingTries += 1
+      live.thread.isBriefed = live.thread.briefingTries >= 2
     }
 
     const added = [...(out.text === null ? [] : [out.text]), ...(isQuestion ? [`devloop: ${NUDGE}`] : [])]

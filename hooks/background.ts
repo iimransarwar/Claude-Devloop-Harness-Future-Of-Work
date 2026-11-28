@@ -17,7 +17,7 @@ import { isAtLimit, isCoveredPass } from './limits'
 import { classify, distill, infraAdvice } from './output'
 import { countFailedRound, reachLimit } from './rounds'
 import { backgroundFor } from './rules'
-import { checkArgv, coveredKeys, credentialNames, keepOutput, loopOf, note, save, snapshot } from './state'
+import { checkArgv, coveredKeys, credentialNames, keepOutput, loopOf, note, record as recordEvent, save, snapshot } from './state'
 import type { Engine, Place } from './state'
 import { ago } from './testruns'
 
@@ -180,23 +180,35 @@ async function drained(): Promise<void> {
 
 /** Reads the child to its end, then records how it ended, unless it was cancelled. */
 async function life($: Engine, at: Place, cfg: Config, run: string, one: Live): Promise<void> {
-  const chunks: string[] = []
+  let chunks: string[] = []
   // Null: it could not start (its first pull rejects).
   let ended: ProcessSpawnResult | null = null
-  try {
-    const stream = $.process.spawn({ argv: checkArgv(run, cfg.checkEnv), cwd: at.root })
-    one.stream = stream
-    for (;;) {
-      const piece = await stream.next()
-      if (piece.done === true) {
-        ended = piece.value
-        break
+  // A check a person marked flaky (`retries`) runs again on a real failure before the failure counts.
+  const retries = cfg.verify.find(step => step.run === run && step.background === true)?.retries ?? 0
+  for (let attempt = 0; attempt <= retries; attempt += 1) {
+    chunks = []
+    ended = null
+    try {
+      const stream = $.process.spawn({ argv: checkArgv(run, cfg.checkEnv), cwd: at.root })
+      one.stream = stream
+      for (;;) {
+        const piece = await stream.next()
+        if (piece.done === true) {
+          ended = piece.value
+          break
+        }
+        chunks.push(piece.value.text)
       }
-      chunks.push(piece.value.text)
+    } catch (error) {
+      if (!one.isCancelled) {
+        $.ui.log(`devloop: the background check ${run} could not start: ${String(error)}`, { to: 'debug' })
+      }
     }
-  } catch (error) {
-    if (!one.isCancelled) {
-      $.ui.log(`devloop: the background check ${run} could not start: ${String(error)}`, { to: 'debug' })
+    if (one.isCancelled || outcomeOf(ended, chunks.join('')) !== 'fail' || attempt === retries) {
+      if (attempt > 0 && !one.isCancelled && outcomeOf(ended, chunks.join('')) === 'pass') {
+        await recordEvent($, at.root, 'verify-flaky', `flaky:${run}`, 'failed, then passed on a rerun (retries in devloop.json)').catch(() => undefined)
+      }
+      break
     }
   }
   const id = idOf(at.root, run)

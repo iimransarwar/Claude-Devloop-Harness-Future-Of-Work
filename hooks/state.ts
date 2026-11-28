@@ -290,7 +290,9 @@ export function brief(loop: Loop): string {
     parts.push(`${passing}/${total} features`)
   }
   if (loop.tier !== 'none') {
-    parts.push(`${loop.tier} risk`, `verify ${loop.isDirty && loop.verify.status === 'pass' ? 'stale' : mark(loop.verify.status)}`)
+    // A background check that failed on this tree fails verification here as in the gate's row: never "ok" beside a failing row.
+    const isBackgroundFailing = Object.values(loop.verify.runs ?? {}).some(one => one !== undefined && one.tree !== null && one.tree === loop.tree && !one.isOlderTree && one.outcome === 'fail')
+    parts.push(`${loop.tier} risk`, `verify ${isBackgroundFailing ? 'FAILING' : loop.isDirty && loop.verify.status === 'pass' ? 'stale' : mark(loop.verify.status)}`)
     if (loop.tier !== 'low') {
       // A verdict with a promoted checklist failure on its tree is a failing verdict wherever it is shown (final round, D2 F2).
       const isFailing = loop.review.status === 'pass' && (loop.checklistFails ?? []).some(one => one.tree !== null && one.tree === loop.review.tree)
@@ -1045,7 +1047,9 @@ async function verify($: Engine, at: Place, cfg: Config, loop: Loop, profile: Pr
     if (!ran.isPassing && ran.outcome === 'fail') {
       const passedOn = loop.verify.passedOn[step.run]
       const since = passedOn === undefined || tree === null ? null : passedOn === tree ? [] : await changedBetween($, at, passedOn, tree)
-      if (isFlakeSuspect(step, passedOn !== undefined, since)) {
+      // A check a person marked flaky gets its reruns whatever changed; any other, one, when nothing it watches changed since it passed.
+      const reruns = (step.retries ?? 0) > 0 ? step.retries ?? 0 : isFlakeSuspect(step, passedOn !== undefined, since) ? 1 : 0
+      for (let n = 0; n < reruns && !ran.isPassing && ran.outcome === 'fail'; n += 1) {
         ran = await run($, step.run, at.root, timeoutSec, cfg.checkEnv)
         if (ran.isPassing) {
           flaky.push(step.run)
