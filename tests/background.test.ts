@@ -337,7 +337,9 @@ describe('a check a person marks flaky (retries)', () => {
   test('a background check that fails once and passes on its rerun records a pass and a flake', async ($, on) => {
     const w = world(on, { ...BG, verify: ['npm test', { run: SLOW, background: true, retries: 1 }] }); await start($); await stopOn($, w)
     w.spawns[0]?.finish(1, 'one known flaky test failed')
-    await new Promise(resolve => setTimeout(resolve, 0))
+    // The rerun starts once the first child's end has been read: let the runtime turn once.
+    const later = (globalThis as unknown as { setTimeout: (fn: () => void, ms: number) => void }).setTimeout
+    await new Promise<void>(resolve => later(resolve, 0))
     expect(w.spawns.length).toBe(2)
     w.spawns[1]?.finish(0); await whenSettled()
     expect(loopIn(w).verify.runs[SLOW]).toMatchObject({ tree: w.tree, outcome: 'pass' })

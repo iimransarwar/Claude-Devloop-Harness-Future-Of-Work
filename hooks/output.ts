@@ -1,6 +1,7 @@
 // What a check printed, made useful: the part the model reads, and a
 // fingerprint that stays the same when only noise changed. Pure: no `$`.
 
+import { ranNoTests } from './modes'
 import type { Outcome } from '../types'
 
 const ANSI = /\u001b\[[0-?]*[ -/]*[@-~]|\u001b\][^\u0007]*\u0007/g
@@ -101,7 +102,8 @@ export type { Outcome }
  */
 export function classify(code: number, _output = ''): Outcome {
   if (code === 0) {
-    return 'pass'
+    // A run that says it ran no tests proves nothing: it is not checked, never a pass.
+    return ranNoTests(_output) ? 'no-tests' : 'pass'
   }
   if (code === 127 || code === 126) {
     return 'not-found'
@@ -126,6 +128,8 @@ export function infraAdvice(command: string, outcome: Outcome, timeoutSec: numbe
         return `\`${command}\` stopped before it finished (exit 124: its own time limit, not devloop's). Check the command's own timeout; no code change to the work fixes this.`
       }
       return `\`${command}\` did not finish within ${timeoutSec}s, so devloop stopped waiting. Mark it "background": true in devloop.json: it then runs without holding anyone up, with no time limit. No code change to the work fixes this.`
+    case 'no-tests':
+      return `\`${command}\` exited 0 but says it ran no tests, so it proves nothing: check its test path or filter. No code change to the work fixes this.`
     case 'killed':
       return `\`${command}\` was killed before it finished (out of memory, or stopped by the system). Free resources or rerun it; no code change to the work fixes this.`
     default:

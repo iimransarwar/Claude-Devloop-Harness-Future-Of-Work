@@ -413,7 +413,7 @@ export function liftClause(rule: string): string {
 export const RULES: readonly string[] = [
   ...ALWAYS_HELD, 'spec-locked', 'protected', 'tests-locked', 'spec-first', 'high-needs-spec', 'test-weakened', 'destructive',
   'production', 'forbidden', 'egress', 'no-verify', 'force-push', 'check-filtered', 'human-merge', 'gate', 'ship-alone', 'content-rule', 'tasks',
-  'git-hidden', 'cache-guard',
+  'git-hidden', 'cache-guard', 'mode-rails',
 ]
 
 /**

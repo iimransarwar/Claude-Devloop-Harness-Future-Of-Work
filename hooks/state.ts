@@ -6,6 +6,8 @@ import type { EngineInterface } from 'claude-code'
 
 import type { Activity, CheckRecord, FeatureStatus, Loop, LoopEvent, Mode, PaneTab, Question, SectionDecision, SettingsDraft } from '../types'
 import { EMPTY_CACHE } from './cache'
+import { withRails, workOf } from './modes'
+import { modePhase } from './statusbar'
 import type { CacheState } from './cache'
 import { parseConfig } from './config'
 import { FRESH } from './fresh'
@@ -278,12 +280,19 @@ export async function locate($: Engine): Promise<Place> {
   return at
 }
 
+/** The work mode as the one-line status names it: "small-fix mode", "bug fix mode", "feature \"x\" · 4/9 tasks". */
+function idleMode(loop: Loop): string {
+  const said = modePhase(loop)
+
+  return said === 'Small fix' ? 'small-fix mode' : said.includes('·') ? said.replace(/^[A-Z]/, one => one.toLowerCase()) : `${said.toLowerCase()} mode`
+}
+
 /** One line of where the loop stands, for the status line and the model. */
 export function brief(loop: Loop): string {
   const mark = (status: string): string =>
     status === 'pass' ? 'ok' : status === 'fail' ? 'FAILING' : status === 'running' ? 'running' : status === 'error' ? 'error' : 'not run'
   const parts = [
-    loop.phase === 'idle' ? 'small-fix mode' : `${loop.phase} "${loop.spec ?? ''}"`,
+    loop.phase === 'idle' ? idleMode(loop) : `${loop.phase} "${loop.spec ?? ''}"`,
   ]
   if (loop.phase === 'build') {
     const { passing, total } = featureCounts(loop)
@@ -721,6 +730,11 @@ export async function policyInForce($: Engine, at: Place, snap?: Snapshot): Prom
   if (working === null) {
     baseOptIn.set(at.root, found !== null)
   }
+  // The work mode's rails go on the policy in force (hooks/modes.ts): they only ever tighten it.
+  if (found !== null) {
+    const work = workOf(await loopOf($))
+    found = { ...found, cfg: withRails(found.cfg, work) }
+  }
   if (found === null) {
     lastPolicy.delete(at.root)
   } else {
@@ -966,7 +980,9 @@ export async function run($: Engine, command: string, cwd: string, timeoutSec: n
     const ran = await $.process.run(checkArgv(command, scrub), { cwd, timeoutMs: timeoutSec * 1000 })
     const raw = `${ran.stdout}\n${ran.stderr}`.slice(-100_000)
 
-    return { isPassing: ran.exitCode === 0, code: ran.exitCode, outcome: classify(ran.exitCode, raw), output: distill(raw), raw }
+    const outcome = classify(ran.exitCode, raw)
+
+    return { isPassing: outcome === 'pass', code: ran.exitCode, outcome, output: distill(raw), raw }
   } catch {
     const said = `No result within ${timeoutSec}s (or the command could not start).`
 
@@ -1123,9 +1139,14 @@ export async function verifyNow($: Engine, at: Place, cfg: Config, profile: Prof
     const covered = { ...Object.fromEntries(Object.entries(latest.verify.covered ?? {}).filter(([command]) => names.has(command) && command !== ran.failed)), ...ran.covered }
     const events = ran.flaky.reduce((loop_, command) => note(loop_, 'verify', `flaky: ${command} failed, then passed on a rerun`, now), latest)
 
+    // Bug fix mode: the first real failure in the change is the check that reproduced the bug (it must pass after the fix).
+    const work = latest.work
+    const reproduced = work !== undefined && work.mode === 'bug-fix' && work.reproduced === null && !ran.isPassing && ran.infra === null && ran.failed !== null ? { work: { ...work, reproduced: ran.failed } } : {}
+
     return note(
       {
         ...withSnapshot(events, snap, cfg),
+        ...reproduced,
         evidence,
         isDirty: !ran.isPassing,
         // A verdict covers the tree it read: a tree that moved needs a new round.

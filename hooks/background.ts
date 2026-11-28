@@ -284,7 +284,11 @@ async function finish($: Engine, at: Place, cfg: Config, run: string, one: Live,
       runs: { ...before.verify.runs, [run]: record },
     }
 
-    return note({ ...before, verify, background: Object.fromEntries(Object.entries(before.background).filter(([command]) => command !== run)) }, 'verify', told(run, record), now)
+    // Bug fix mode: a background check that fails on this tree can be the one that reproduced the bug.
+    const work = before.work
+    const reproduced = work !== undefined && work.mode === 'bug-fix' && work.reproduced === null && isHere && outcome === 'fail' ? { work: { ...work, reproduced: run } } : {}
+
+    return note({ ...before, ...reproduced, verify, background: Object.fromEntries(Object.entries(before.background).filter(([command]) => command !== run)) }, 'verify', told(run, record), now)
   })
   await report($, at, cfg, run, record, after, snap.branch, one.isIdle)
 }

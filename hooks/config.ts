@@ -2,6 +2,8 @@
 // is missing or wrong takes its default (or the stricter choice), so a
 // half-written file never switches a guard off. Pure: no `$`.
 
+import type { WorkMode } from '../types'
+
 export type Profile = 'fast' | 'full'
 
 /** One verify check: `fast` runs at every stop that changed the tree, `full` before shipping. */
@@ -147,6 +149,14 @@ export type Config = {
    * of this repository's specs there.
    */
   library: { save: 'auto' | 'off' }
+  /**
+   * Work modes (docs/superpowers/specs/2026-11-29-adaptive-mode-design.md):
+   * `auto` suggests a switch (`suggest`), applies a rail-adding one by itself
+   * (`apply`), or leaves switching to `/devloop mode` (`off`); where plans,
+   * migrations and studied material are; how many model calls may settle
+   * an unclear mode per session; which rail-removing modes may be suggested.
+   */
+  modes: { auto: 'suggest' | 'apply' | 'off'; plans: string[]; migrations: string[]; references: string[]; modelCalls: number; relaxable: WorkMode[] }
 }
 
 /**
@@ -157,7 +167,7 @@ export type Config = {
 export const BUILTIN_RULE_IDS: readonly string[] = [
   'secret', 'harness-state', 'reviewer-read-only', 'budget', 'eval-containment', 'evidence-notes', 'spec-locked', 'protected', 'tests-locked', 'spec-first', 'high-needs-spec',
   'test-weakened', 'destructive', 'production', 'forbidden', 'egress', 'no-verify', 'force-push', 'check-filtered', 'human-merge', 'gate', 'ship-alone', 'content-rule', 'tasks',
-  'git-hidden', 'cache-guard',
+  'git-hidden', 'cache-guard', 'mode-rails',
 ]
 
 /** A content rule: `pattern` on the lines an edit adds to a file matching `when`. */
@@ -252,6 +262,7 @@ export const DEFAULTS: Config = {
   // Learning runs by itself, but its proposer only once, when a change closes: never at the end of every turn.
   learning: { auto: 'trial', repeats: 3, promoteHits: 3, maxTrial: 20, maxRuns: 3, at: 'close' },
   library: { save: 'auto' },
+  modes: { auto: 'suggest', plans: ['docs/**/plans/*.md', 'plans/*.md', 'PLAN.md'], migrations: ['**/migrations/**', '**/migrate/**', '**/*.sql'], references: ['reference/**'], modelCalls: 10, relaxable: ['docs', 'spike'] },
 }
 
 /**
@@ -925,6 +936,52 @@ function learning(v: unknown, errors: string[]): Config['learning'] {
   return { auto, repeats, promoteHits, maxTrial, maxRuns, at }
 }
 
+/** modes: each field checked; one in error takes its default (`auto`: `suggest`, which never switches by itself). */
+function modes(v: unknown, errors: string[]): Config['modes'] {
+  const d = DEFAULTS.modes
+  if (v === undefined) {
+    return d
+  }
+  if (!isObject(v)) {
+    errors.push('modes: expected an object; using the defaults')
+
+    return d
+  }
+  errors.push(...unknownKeys(v, ['auto', 'plans', 'migrations', 'references', 'modelCalls', 'relaxable'], 'modes.'))
+  const globs = (key: 'plans' | 'migrations' | 'references'): string[] => {
+    const x = v[key]
+    if (x === undefined) {
+      return d[key]
+    }
+    if (isStrings(x)) {
+      return x
+    }
+    errors.push(`modes.${key}: expected a list of globs; using the default`)
+
+    return d[key]
+  }
+  let auto = d.auto
+  if (v.auto === 'suggest' || v.auto === 'apply' || v.auto === 'off') {
+    auto = v.auto
+  } else if (v.auto !== undefined) {
+    errors.push('modes.auto: expected "suggest", "apply" or "off"; using "suggest"')
+  }
+  let modelCalls = d.modelCalls
+  if (typeof v.modelCalls === 'number' && Number.isInteger(v.modelCalls) && v.modelCalls >= 0 && v.modelCalls <= 100) {
+    modelCalls = v.modelCalls
+  } else if (v.modelCalls !== undefined) {
+    errors.push('modes.modelCalls: expected a whole number from 0 to 100; using 10')
+  }
+  let relaxable = d.relaxable
+  if (Array.isArray(v.relaxable) && v.relaxable.every(one => one === 'docs' || one === 'spike')) {
+    relaxable = v.relaxable as WorkMode[]
+  } else if (v.relaxable !== undefined) {
+    errors.push('modes.relaxable: expected a list of "docs" and "spike"; using both')
+  }
+
+  return { auto, plans: globs('plans'), migrations: globs('migrations'), references: globs('references'), modelCalls, relaxable }
+}
+
 /**
  * library (DESIGN 4.18): `save` `auto` or `off`. A value in error takes
  * `off`, the reading that keeps a repository's specs in it.
@@ -1070,6 +1127,7 @@ export function parseConfig(text: string): Parsed {
     testing: testing(raw.testing, errors),
     learning: learning(raw.learning, errors),
     library: library(raw.library, errors),
+    modes: modes(raw.modes, errors),
   }
 
   return { cfg, isParsed: true, errors, unused: [...RESERVED, ...RETIRED].filter(key => key in raw) }

@@ -148,6 +148,8 @@ export type Evidence = {
   testsAdded: string[]
   /** Invisible or bidirectional-override characters in changed instruction files (C1): these keep the gate shut. */
   hidden: { file: string; line: number; kind: string }[]
+  /** Reverse engineer mode: runs of added lines that match the studied material (absent where not compared). */
+  copied?: { file: string; from: number; to: number }[]
 }
 
 /** What the person was shown when they approved the spec, kept on the change. */
@@ -175,7 +177,7 @@ export type Approval = {
  * outcomes: the check could not run, so no code change fixes it and no fix
  * round is spent on it.
  */
-export type Outcome = 'pass' | 'fail' | 'not-found' | 'timeout' | 'killed'
+export type Outcome = 'pass' | 'fail' | 'not-found' | 'timeout' | 'killed' | 'no-tests'
 
 /**
  * One verify check's latest run, as the loop keeps it (a different thing from
@@ -198,6 +200,38 @@ export type CheckRecord = {
 export type BackgroundRun = { tree: string | null; startedAt: number }
 
 /** Everything the loop knows about the change in progress, per repository. */
+/** A kind of work devloop recognises (hooks/modes.ts). */
+export type WorkMode = 'small-fix' | 'bug-fix' | 'feature' | 'spec' | 'refactor' | 'hotfix' | 'deps' | 'migration' | 'docs' | 'spike' | 'release' | 'reverse'
+
+/** The kind of work under way and how it was decided: kept with the loop, started over when a change closes. */
+export type Work = {
+  mode: WorkMode
+  /** Set by a person (/devloop mode, or a switch they approved): signals never move it then, only suggest. */
+  isPinned: boolean
+  /** Why it is this mode, in a few words. */
+  reason: string
+  at: number
+  /** The plan in use as last read: its path, the hash of its text, its tasks and the settings its ```devloop block carries. */
+  plan: {
+    path: string
+    hash: string
+    done: number
+    total: number
+    tasks: { title: string; isDone: boolean }[]
+    settings: { verify: { run: string; from: string | null }[]; high: string[]; maxReviewRounds: number | null; base: string | null } | null
+  } | null
+  /** Modes a person declined in this change, with the score they had: suggested again only at twice that. */
+  declined: Partial<Record<WorkMode, number>>
+  /** A suggestion waiting for the person's next prompt. */
+  pending: { mode: WorkMode; why: string } | null
+  /** Bug fix: the check that failed in this change before the fix, once one has. */
+  reproduced: string | null
+  /** Reverse engineer: investigating (product code read-only) or rebuilding. */
+  phase: 'investigate' | 'rebuild' | null
+  /** Reverse engineer: the person said they may study the target. */
+  isStudyAllowed: boolean
+}
+
 export type Loop = {
   /** The repository this loop belongs to; a session that moves to another root loads that root's loop. */
   root: string | null
@@ -273,6 +307,8 @@ export type Loop = {
   }
   /** Background checks running now, by command: the tree each started on, and when. */
   background: Record<string, BackgroundRun>
+  /** The kind of work under way (absent before work modes: small fix). */
+  work?: Work
   review: {
     status: 'none' | 'running' | 'pass' | 'fail'
     round: number

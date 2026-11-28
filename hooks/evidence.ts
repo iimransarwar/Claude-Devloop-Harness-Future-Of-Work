@@ -9,6 +9,7 @@ import type { Evidence, Loop } from '../types'
 import type { Config } from './config'
 import { instructionGlobs, matchesAny } from './rules'
 import { hiddenOf } from './inject'
+import { copiedRuns, referenceLines } from './modes'
 import { addedLines, scanCredentials } from './scan'
 import { ADDED_LINES, BASE_FILE } from './scripts'
 
@@ -74,6 +75,39 @@ export async function baseFile($: Engine, at: At, base: string | null, path: str
   return ran === null || ran.code !== 0 ? null : ran.out
 }
 
+/** The studied material's files: tracked or not, by `modes.references`, at most 400. */
+const REFERENCE_FILES = `
+# devloop:reference-files
+git -c core.quotePath=false ls-files -co --exclude-standard -- "$@" 2>/dev/null | head -400
+`
+
+/**
+ * Added lines that match the studied material, as runs (hooks/modes.ts
+ * `copiedRuns`). The material is read up to 4 MB; files the change itself
+ * adds under a reference folder are not compared with themselves.
+ */
+async function copiedFrom($: Engine, at: At, cfg: Config, added: readonly { file: string; line: number; text: string }[]): Promise<{ file: string; from: number; to: number }[]> {
+  const specs = cfg.modes.references.map(one => `:(glob)${one}`)
+  const ran = specs.length === 0 ? null : await git($, at, REFERENCE_FILES, specs)
+  const files = ran === null || ran.code !== 0 ? [] : ran.out.split('\n').map(one => one.trim()).filter(one => one !== '')
+  const texts: string[] = []
+  let size = 0
+  for (const file of files) {
+    const text = await $.fs.read(`${at.root}/${file}`).catch(() => null)
+    if (text === null || text.includes('\u0000')) {
+      continue
+    }
+    size += text.length
+    if (size > 4_000_000) {
+      break
+    }
+    texts.push(text)
+  }
+  const isReference = (file: string): boolean => matchesAny(file, cfg.modes.references)
+
+  return copiedRuns(added.filter(one => !isReference(one.file)), referenceLines(texts))
+}
+
 /**
  * Proves what the gate's evidence rows need on the tree as it stands: no
  * credential shapes in the added lines, and which approved tests changed or
@@ -88,7 +122,10 @@ export async function evidenceOf($: Engine, at: At, cfg: Config, loop: Loop, sna
   if (diff === null || diff.code !== 0) {
     return none
   }
-  const credentials = scanCredentials(addedLines(diff.out))
+  const added = addedLines(diff.out)
+  const credentials = scanCredentials(added)
+  // Reverse engineer mode: runs of added lines that match the studied material (the clean-room row).
+  const copied = loop.work?.mode === 'reverse' ? await copiedFrom($, at, cfg, added) : undefined
   // Changed instruction files are read whole: an invisible or bidirectional character anywhere in one keeps the gate shut (C1).
   const hidden: Evidence['hidden'] = []
   for (const file of loop.changed.filter(one => matchesAny(one, instructionGlobs(cfg))).slice(0, 40)) {
@@ -98,7 +135,7 @@ export async function evidenceOf($: Engine, at: At, cfg: Config, loop: Loop, sna
     }
   }
   if (loop.phase !== 'build' || loop.testHashes === null) {
-    return { tree: snap.tree, credentials, testsChanged: [], testsAdded: [], hidden }
+    return { tree: snap.tree, credentials, testsChanged: [], testsAdded: [], hidden, ...(copied === undefined ? {} : { copied }) }
   }
   const approved = loop.testHashes
   const now = await testHashesOf($, at, cfg)
@@ -110,6 +147,7 @@ export async function evidenceOf($: Engine, at: At, cfg: Config, loop: Loop, sna
     tree: snap.tree,
     credentials,
     hidden,
+    ...(copied === undefined ? {} : { copied }),
     testsChanged: Object.keys(approved).filter(file => now[file] !== approved[file]).sort(),
     testsAdded: Object.keys(now).filter(file => !(file in approved)).sort(),
   }

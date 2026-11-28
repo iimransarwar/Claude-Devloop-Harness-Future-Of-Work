@@ -6,6 +6,7 @@ import { featureCounts, tierFor } from './gate'
 import type { Check } from './gate'
 import { backgroundFor } from './rules'
 import { ago, recordOn, runningOn } from './testruns'
+import { MODES, workOf } from './modes'
 
 type Color = 'success' | 'error' | 'warning' | 'subtle'
 
@@ -31,7 +32,7 @@ export function barParts(loop: Loop, cfg: Config, checks: readonly Check[], now?
     return null
   }
   const { passing, total } = featureCounts(loop)
-  const phase = loop.phase === 'idle' ? 'Small fix'
+  const phase = loop.phase === 'idle' ? modePhase(loop)
     : loop.phase === 'spec' ? `Writing spec "${loop.spec ?? ''}"`
       : `Building "${loop.spec ?? ''}" · ${passing}/${total} features`
   const status = loop.verify.status
@@ -55,7 +56,12 @@ export function barParts(loop: Loop, cfg: Config, checks: readonly Check[], now?
   // A pass on another tree is out of date (rule 15), unless the gate's row carries it here (only task state changed since).
   const isPassed = loop.review.status === 'pass' || (loop.review.status === 'none' && loop.review.cycle.ended === 'pass' && loop.review.tree !== null)
   const isStale = isPassed && loop.review.tree !== loop.tree && checks.find(one => one.label === 'Independent review')?.isMet !== true
+  // A feature build's review waits for its plan: never "out of date" while builders are still merging tasks.
+  const plan = loop.work?.mode === 'feature' ? loop.work.plan : null
+  const isPlanOpen = plan !== null && plan.done < plan.total && loop.review.status !== 'running' && loop.review.status !== 'fail'
   const review: BarParts['review'] = tier === 'low' ? null
+    : loop.work?.mode === 'spike' ? { text: 'none in a spike', color: 'subtle' }
+    : isPlanOpen && plan !== null ? { text: `after the plan (${plan.done}/${plan.total})`, color: 'subtle' }
     : isFailing || loop.review.status === 'fail' ? { text: '✗ changes asked', color: 'error' }
       : isStale ? { text: 'out of date', color: 'warning' }
         : loop.review.status === 'pass' ? { text: '✓ passed', color: 'success' }
@@ -102,4 +108,19 @@ export function activityText(tasks: readonly string[], frame: number): { icon: s
   const words = taskWords(tasks[at] ?? '')
 
   return { icon: SPIN[frame % SPIN.length] ?? '⠋', text: tasks.length === 1 ? words : `${tasks.length} agents · ${words}` }
+}
+
+/** The work mode as the row names it: a feature build with its plan's progress, a reverse engineer with its phase. */
+export function modePhase(loop: Loop): string {
+  const work = workOf(loop)
+  if (work.mode === 'feature' && work.plan !== null) {
+    const name = work.plan.path.split('/').pop()?.replace(/\.md$/, '') ?? work.plan.path
+
+    return `Feature "${name}" · ${work.plan.done}/${work.plan.total} tasks`
+  }
+  if (work.mode === 'reverse') {
+    return `Reverse engineer · ${work.phase === 'rebuild' ? 'rebuilding' : 'investigating'}`
+  }
+
+  return MODES[work.mode].label
 }
