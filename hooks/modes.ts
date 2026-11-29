@@ -49,7 +49,7 @@ export const MODES: Record<WorkMode, ModeDef> = {
   },
   refactor: {
     label: 'Refactor', summary: 'new structure, the same behaviour',
-    rails: 'test files are locked (a refactor that needs its tests changed has changed behaviour); every test runs; the reviewer looks for behaviour and interface changes',
+    rails: 'test files are locked (a refactor that needs its tests changed has changed behaviour; beside a bug fix, a new test file that reproduces the bug may be written with a file tool); every test runs; the reviewer looks for behaviour and interface changes',
     isRelaxing: false, floor: null, isFullTests: true, isTestLocked: true,
     reviewBrief: 'This is a refactor: behaviour must not change. Report any behaviour change, and any change to a public interface (exported names, routes, schemas, flags, file formats), as a finding.',
   },
@@ -147,7 +147,13 @@ export function promoted(work: Work | undefined): Work | undefined {
     return undefined
   }
 
-  return { ...workOf({ phase: 'idle' }), mode: first, also: rest, reason: 'the side mode of the change before', isStudyAllowed: false }
+  // A feature build carried on keeps its plan (its progress and its added checks); everything else starts over.
+  return { ...workOf({ phase: 'idle' }), mode: first, also: rest, reason: 'the side mode of the change before', isStudyAllowed: false, plan: first === 'feature' || rest.includes('feature') ? work.plan : null }
+}
+
+/** A bug fix's reproduction after a main switch: kept while bug fix stays in force as a side, started over otherwise. */
+export function reproductionAfter(before: Pick<Work, 'also' | 'reproduced'>, mode: WorkMode): string | null {
+  return mode !== 'bug-fix' && (before.also ?? []).includes('bug-fix') ? before.reproduced : null
 }
 
 /** A mode as a person may type it: its name or a few spellings. */

@@ -48,7 +48,7 @@ import { learningDoctor, maybePropose, rulesCommand } from './learner'
 import { libraryCommand, libraryDoctor, saveSpec } from './librarycmd'
 import { setup } from './setup'
 import { FEATURES, spec as specFile } from './templates'
-import { promoted } from './modes'
+import { modesLabel, promoted } from './modes'
 
 export const HELP = `/devloop                 where the change stands and what the gate still needs
 /devloop init            set this repository up for the loop
@@ -538,7 +538,8 @@ async function done($: Engine, at: Place, cfg: Config, e: CommandRunInput): Prom
     kept.push(`The plan added ${planChecks.length === 1 ? 'a check' : 'checks'} for this change only: ${planChecks.map(one => `\`${one}\``).join(', ')}. To keep ${planChecks.length === 1 ? 'it' : 'them'} for later changes, add ${planChecks.length === 1 ? 'it' : 'them'} to devloop.json's verify.`)
   }
 
-  return { text: ['Change closed. The loop is back in small-fix mode; /devloop metrics has the numbers.', ...kept, ...closed.lines, ...(noted === null ? [] : [noted]), ...(shelved === null ? [] : [shelved.text])].join('\n') }
+  const next = promoted(loop.work)
+  return { text: [`Change closed. ${next === undefined ? 'The loop is back in small-fix mode' : `The side mode carries on: the next change is ${modesLabel(next).toLowerCase()}`}; /devloop metrics has the numbers.`, ...kept, ...closed.lines, ...(noted === null ? [] : [noted]), ...(shelved === null ? [] : [shelved.text])].join('\n') }
 }
 
 /**

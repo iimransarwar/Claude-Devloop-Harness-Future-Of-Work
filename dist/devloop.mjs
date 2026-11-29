@@ -4381,12 +4381,12 @@ function stepsFor(steps, profile, changed) {
 }
 var backgroundFor = (steps, changed) => steps.filter((one) => one.background === true && isApplying(one, changed));
 var LEDGER_DIR = ".devloop/investigations/";
-function modeWriteRefusal(work, rel, cfg) {
+function modeWriteRefusal(work, rel, cfg, isNew) {
   if (work === null || work === undefined || rel === null || rel === "") {
     return null;
   }
   const isIn = (mode) => work.mode === mode || work.mode !== "spec" && (work.also ?? []).includes(mode);
-  if (isIn("refactor") && matchesAny(rel, cfg.tests)) {
+  if (isIn("refactor") && matchesAny(rel, cfg.tests) && !(isIn("bug-fix") && isNew === true)) {
     return { rule: "mode-rails", reason: `Refactor mode locks the tests: ${rel} is a test file, and a refactor that needs its tests changed has changed behaviour. Make the code pass the tests as they are; if the behaviour change is wanted, say so and stop: a person can switch the mode (/devloop mode) or allow it for one turn with /devloop allow ${rel}.` };
   }
   if (work.mode === "reverse" && work.phase !== "rebuild" && !rel.startsWith(LEDGER_DIR) && !matchesAny(rel, cfg.modes.references)) {
@@ -4510,7 +4510,7 @@ var MODES = {
   refactor: {
     label: "Refactor",
     summary: "new structure, the same behaviour",
-    rails: "test files are locked (a refactor that needs its tests changed has changed behaviour); every test runs; the reviewer looks for behaviour and interface changes",
+    rails: "test files are locked (a refactor that needs its tests changed has changed behaviour; beside a bug fix, a new test file that reproduces the bug may be written with a file tool); every test runs; the reviewer looks for behaviour and interface changes",
     isRelaxing: false,
     floor: null,
     isFullTests: true,

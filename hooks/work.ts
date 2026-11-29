@@ -6,7 +6,7 @@ import type { Loop, Work, WorkMode } from '../types'
 export { workOf } from './modes'
 import type { Config } from './config'
 import { confirm } from './journal'
-import { DOC_FILE, HOTFIX_LIMIT, MAIN_ONLY, MODE_NAMES, MODES, modeNamed, modesLabel, modesOf, ownWork, readPlan, scoreModes, signalsOf, suggestMode, suggestionText, workOf } from './modes'
+import { DOC_FILE, HOTFIX_LIMIT, MAIN_ONLY, reproductionAfter, MODE_NAMES, MODES, modeNamed, modesLabel, modesOf, ownWork, readPlan, scoreModes, signalsOf, suggestMode, suggestionText, workOf } from './modes'
 import { matchesAny } from './rules'
 import { loopOf, note, record, save } from './state'
 import type { Engine, Place } from './state'
@@ -167,12 +167,15 @@ export async function decideMode($: Engine, at: Place, cfg: Config, name: string
   if (isSide && MAIN_ONLY.includes(mode)) {
     return `${MODES[mode].label} cannot sit beside another mode; propose it as the main mode (as: "main") if it should replace ${MODES[work.mode].label.toLowerCase()}.`
   }
-  if (!isSide && MODES[mode].isRelaxing && !cfg.modes.relaxable.includes(mode)) {
+  if (MODES[mode].isRelaxing && !cfg.modes.relaxable.includes(mode)) {
     return `${MODES[mode].label} mode removes rails, and this repository's modes.relaxable does not allow it.`
   }
   const why = reason.trim().slice(0, 200) || 'no reason given'
   // A side mode only adds rails; a main switch from small fix only adds them too, unless it relaxes or needs the person's say.
-  const isSafe = isSide ? true : !work.isPinned && isSafeBySelf(work.mode, mode)
+  // Docs and spike remove rails even beside another mode (a spike stops the review), so they are always the person's; a main-only mode would drop the side modes, which is the person's too.
+  const isSafe = MODES[mode].isRelaxing ? false
+    : isSide ? true
+      : !work.isPinned && isSafeBySelf(work.mode, mode) && !(MAIN_ONLY.includes(mode) && (work.also ?? []).length > 0)
   if (cfg.modes.auto === 'apply' && isSafe) {
     await save($, at.root, before => ({ ...before, work: { ...workOf(before), hint: null } }))
     const said = isSide ? await addSide($, at, mode, `the agent decided: ${why}`, false) : await switchTo($, at, mode, `the agent decided: ${why}`, false)
@@ -276,7 +279,9 @@ export async function switchTo($: Engine, at: Place, mode: WorkMode, why: string
   await save($, at.root, before => note({
     ...before,
     work: {
-      ...workOf(before), mode, isPinned: isPerson, reason: why, at: now, pending: null, reproduced: null, phase: mode === 'reverse' ? 'investigate' : null, isStudyAllowed,
+      ...workOf(before), mode, isPinned: isPerson, reason: why, at: now, pending: null, phase: mode === 'reverse' ? 'investigate' : null, isStudyAllowed,
+      // A bug fix's reproduction stands while bug fix stays in force (as the new main mode's side, say); a switch to it starts over.
+      reproduced: reproductionAfter(workOf(before), mode),
       // Side modes stay beside the new main one, except one it replaces; a mode that cannot have sides drops them.
       also: MAIN_ONLY.includes(mode) && mode !== 'small-fix' ? [] : (workOf(before).also ?? []).filter(one => one !== mode),
       // An audit or docs mode ends by itself on a change made after it began, so what came before (a person's "now audit it") is its baseline.
@@ -312,6 +317,9 @@ export async function modeCommand($: Engine, at: Place, cfg: Config, args: strin
       return `No mode called "${rest}". /devloop mode lists them.`
     }
     if (verb === 'add') {
+      if (MODES[side].isRelaxing && !cfg.modes.relaxable.includes(side)) {
+        return `${MODES[side].label} mode removes rails, and this repository's modes.relaxable does not allow it.`
+      }
       return modesOf(work).includes(side) ? `${MODES[side].label} is already in force.` : addSide($, at, side, 'added by a person', true)
     }
     if (!(work.also ?? []).includes(side)) {

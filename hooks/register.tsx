@@ -1361,7 +1361,7 @@ export const register: Register = on => {
           const rel = spelled.rel ?? ''
           const isExempt = loop.allow.some(one => one.kind === 'path' && matches(rel, one.value))
           // The work mode's write rails (hooks/modes.ts): refactor locks the tests, reverse engineering's investigation keeps product code read-only.
-          const railed = isOptedIn && !isEval && !isReviewer && !isExempt ? modeWriteRefusal(loop.phase === 'idle' ? loop.work : null, spelled.rel, cfg) : null
+          const railed = isOptedIn && !isEval && !isReviewer && !isExempt ? modeWriteRefusal(loop.phase === 'idle' ? loop.work : null, spelled.rel, cfg, spelled.rel === null ? undefined : !(await $.fs.exists(`${at.root}/${spelled.rel}`).catch(() => true))) : null
           if (railed !== null) {
             refusals.push(railed)
           }
@@ -2060,11 +2060,12 @@ export const register: Register = on => {
     // is already holding (the agent is fixing), and never for a subagent's turn.
     if (snap.tree !== lastStopTree) {
       await weigh($, at, first.cfg, '', before => withSnapshot(before, snap, first.cfg)).catch(() => undefined)
-      if (e.stop_hook_active !== true) {
-        const said = await askPending($, at).catch(() => null)
-        if (said !== null) {
-          live.modeSwitchSaid = said
-        }
+    }
+    // A proposal waiting for the person (the agent's, through devloop_mode) is asked as its turn ends, changed tree or not.
+    if (e.stop_hook_active !== true) {
+      const said = await askPending($, at).catch(() => null)
+      if (said !== null) {
+        live.modeSwitchSaid = said
       }
     }
     // Grounding's backstop (DESIGN 4.15) runs before the ordinary stop gate and never replaces it: a refusal ends this stop
