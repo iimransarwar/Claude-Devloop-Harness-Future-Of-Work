@@ -144,3 +144,16 @@ test('the Tests detail names a check not run on this tree and its last run', () 
 test('no verify commands: the Tests detail says where to set them', () => {
   expect(testsDetail({ ...FRESH, changed: CHANGED } as Loop, { ...DEFAULTS, verify: [] }, 0)[0]?.text).toContain('devloop.json "verify"')
 })
+
+test('the pane buttons answer as /devloop does: Verify runs the checks and its answer is logged to the person', async ($, on) => {
+  const w = world(on); await start($)
+  change(w, 'src/a.ts')
+  await stop($)
+  w.logs.length = 0
+  const ui = await $.ui.mount({ plugin: 'devloop', surface: 'terminal', component: 'Pane', requestId: 'devloop', props: PANE_PROPS } as never)
+  await ui.press({ key: 'verify' })
+  expect(w.logs.filter(line => line.includes('Verification passed: npm test')).length).toBe(1)
+  await ui.press({ key: 'tab-tests' })
+  await ui.press({ key: 'tests-verify' })
+  expect(w.logs.filter(line => line.includes('Verification passed: npm test')).length).toBe(2)
+})
