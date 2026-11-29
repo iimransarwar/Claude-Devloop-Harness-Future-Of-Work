@@ -12,7 +12,7 @@ import type { Signals } from '../hooks/modes'
 import { classify } from '../hooks/output'
 import { FRESH } from '../hooks/state'
 import type { Loop, Work } from '../types'
-import { change, CONFIG, devloop, edit, prompt, start, world } from './world'
+import { change, CONFIG, devloop, edit, prompt, start, stop, world } from './world'
 import type { World } from './world'
 
 const quiet: Signals = { words: '', branch: 'main', changed: [], lines: 0, plan: null, isSpec: false, isClean: false }
@@ -275,5 +275,46 @@ describe('a read-only audit (field report: an audit was labelled small fix, then
     world(on, ON)
     await start($)
     expect(await devloop($, 'mode audit')).toMatch(/^Mode: Audit\./)
+  })
+})
+
+describe('fixes from the review of 0.9.1', () => {
+  test('a person\'s audit after a change holds until a later change', async ($, on) => {
+    const w = world(on, ON)
+    await start($)
+    change(w, 'src/a.ts')
+    await edit($, '/repo/src/a.ts')
+    await stop($)
+    await devloop($, 'mode audit')
+    await prompt($, 'now look over what you did')
+    expect(workIn(w)?.mode).toBe('audit')
+    change(w, 'src/b.ts')
+    await edit($, '/repo/src/b.ts')
+    await prompt($, 'go on')
+    expect(workIn(w)?.mode).toBe('small-fix')
+  })
+  test('a hotfix is measured by this session\'s work, not the branch', async ($, on) => {
+    const w = world(on, ON)
+    for (let i = 0; i < 30; i += 1) {
+      change(w, `src/f${i}.ts`)
+    }
+    await start($)
+    await devloop($, 'mode hotfix')
+    await prompt($, 'go on')
+    expect(workIn(w)?.pending).toBeNull()
+  })
+  test('devloop_mode: not again after a person kept the mode, not under modes.auto "off", not from a subagent', async ($, on) => {
+    const w = world(on, ON)
+    await start($)
+    await $.tool.call({ tool: 'mcp__devloop__devloop_mode', mode: 'audit', reason: 'read-only' })
+    w.answer = 'Keep small fix'
+    await prompt($, 'go on')
+    expect(String((await $.tool.call({ tool: 'mcp__devloop__devloop_mode', mode: 'audit', reason: 'read-only' })).result)).toMatch(/not asked again/)
+    expect(String((await $.tool.call({ tool: 'mcp__devloop__devloop_mode', mode: 'refactor', reason: 'x', agentId: 'a1' })).result)).toMatch(/^Only the main session/)
+  })
+  test('devloop_mode under modes.auto "off" leaves switching to a person', async ($, on) => {
+    world(on, { ...CONFIG, modes: { ...DEFAULTS.modes, auto: 'off' } })
+    await start($)
+    expect(String((await $.tool.call({ tool: 'mcp__devloop__devloop_mode', mode: 'audit', reason: 'read-only' })).result)).toMatch(/modes.auto to "off"/)
   })
 })

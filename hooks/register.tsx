@@ -2280,6 +2280,9 @@ export const register: Register = on => {
 
   // The agent's proposal of a work mode: a suggestion for the person, never a switch.
   on('tool.run', { tool: MODE_TOOL }, async ($, e) => {
+    if (e.agentId !== undefined) {
+      return { result: 'Only the main session proposes a work mode. Say in your report which mode fits.' }
+    }
     const at = await locate($)
     if (!at.isOptedIn) {
       return { result: 'This repository has not opted in to devloop (no devloop.json), so it has no work mode.' }
