@@ -119,7 +119,7 @@ var DEFAULTS = {
   testing: { scope: "targeted" },
   learning: { auto: "trial", repeats: 3, promoteHits: 3, maxTrial: 20, maxRuns: 3, at: "close" },
   library: { save: "auto" },
-  modes: { auto: "suggest", plans: ["docs/**/plans/*.md", "plans/*.md", "PLAN.md"], migrations: ["**/migrations/**", "**/migrate/**", "**/*.sql"], references: ["reference/**"], modelCalls: 10, relaxable: ["docs", "spike"] }
+  modes: { auto: "apply", plans: ["docs/**/plans/*.md", "plans/*.md", "PLAN.md"], migrations: ["**/migrations/**", "**/migrate/**", "**/*.sql"], references: ["reference/**"], modelCalls: 10, relaxable: ["docs", "spike"] }
 };
 var BUILTIN_SECRETS = [
   "**/.claude/cache-guard/handoffs",
@@ -639,7 +639,7 @@ function modes(v, errors) {
   if (v.auto === "suggest" || v.auto === "apply" || v.auto === "off") {
     auto = v.auto;
   } else if (v.auto !== undefined) {
-    errors.push('modes.auto: expected "suggest", "apply" or "off"; using "suggest"');
+    errors.push('modes.auto: expected "suggest", "apply" or "off"; using "apply"');
   }
   let modelCalls = d.modelCalls;
   if (typeof v.modelCalls === "number" && Number.isInteger(v.modelCalls) && v.modelCalls >= 0 && v.modelCalls <= 100) {
@@ -4381,11 +4381,12 @@ function stepsFor(steps, profile, changed) {
 }
 var backgroundFor = (steps, changed) => steps.filter((one) => one.background === true && isApplying(one, changed));
 var LEDGER_DIR = ".devloop/investigations/";
-function modeWriteRefusal(work, rel, cfg) {
+function modeWriteRefusal(work, rel, cfg, isNew) {
   if (work === null || work === undefined || rel === null || rel === "") {
     return null;
   }
-  if (work.mode === "refactor" && matchesAny(rel, cfg.tests)) {
+  const isIn = (mode) => work.mode === mode || work.mode !== "spec" && (work.also ?? []).includes(mode);
+  if (isIn("refactor") && matchesAny(rel, cfg.tests) && !(isIn("bug-fix") && isNew === true)) {
     return { rule: "mode-rails", reason: `Refactor mode locks the tests: ${rel} is a test file, and a refactor that needs its tests changed has changed behaviour. Make the code pass the tests as they are; if the behaviour change is wanted, say so and stop: a person can switch the mode (/devloop mode) or allow it for one turn with /devloop allow ${rel}.` };
   }
   if (work.mode === "reverse" && work.phase !== "rebuild" && !rel.startsWith(LEDGER_DIR) && !matchesAny(rel, cfg.modes.references)) {
@@ -4509,7 +4510,7 @@ var MODES = {
   refactor: {
     label: "Refactor",
     summary: "new structure, the same behaviour",
-    rails: "test files are locked (a refactor that needs its tests changed has changed behaviour); every test runs; the reviewer looks for behaviour and interface changes",
+    rails: "test files are locked (a refactor that needs its tests changed has changed behaviour; beside a bug fix, a new test file that reproduces the bug may be written with a file tool); every test runs; the reviewer looks for behaviour and interface changes",
     isRelaxing: false,
     floor: null,
     isFullTests: true,
@@ -4598,6 +4599,15 @@ var MODES = {
   }
 };
 var MODE_NAMES = Object.keys(MODES);
+function modesOf(work) {
+  if (work === null || work === undefined) {
+    return [];
+  }
+  if (work.mode === "spec") {
+    return ["spec"];
+  }
+  return [...new Set([work.mode, ...(work.also ?? []).filter((one) => one !== "spec")])];
+}
 var ROLLBACK = /(?:^|[/_.-])(?:down|rollback|revert|undo)(?:[/_.-]|$)/i;
 var CHANGELOG = /(?:^|\/)(?:CHANGELOG|CHANGES|HISTORY|RELEASE[-_ ]?NOTES)(?:\.[a-z]+)?$/i;
 var VERSION_FILE = /(?:^|\/)(?:package\.json|plugin\.json|pyproject\.toml|Cargo\.toml|pubspec\.yaml|setup\.(?:py|cfg)|VERSION|version\.(?:txt|ts|js|py)|.*\.gradle(?:\.kts)?|gradle\.properties|.*\.podspec|.*\.csproj|Info\.plist)$/;
@@ -4728,7 +4738,7 @@ function tierWithBlast(files, lines, cfg, spec = null) {
 }
 var tierFor = (loop, cfg) => {
   const tier = tierWithBlast(loop.changed, loop.size.lines, cfg, loop.spec);
-  const floor = loop.work === undefined || loop.phase !== undefined && loop.phase !== "idle" ? null : MODES[loop.work.mode].floor;
+  const floor = loop.work === undefined || loop.phase !== undefined && loop.phase !== "idle" ? null : modesOf(loop.work).some((one) => MODES[one].floor === "high") ? "high" : null;
   return floor === "high" && tier !== "none" ? "high" : tier;
 };
 function featureCounts(loop) {
@@ -5013,47 +5023,49 @@ function modeRows(loop) {
   }
   const out = [];
   const passesNow = (run) => loop.verify.passedOn[run] === loop.tree && loop.tree !== null;
-  switch (work.mode) {
-    case "bug-fix": {
-      const run = work.reproduced;
-      out.push({
-        label: "Bug reproduced, then fixed",
-        isMet: run !== null && passesNow(run),
-        note: run === null ? "no check has failed with a test in the change yet: write a test that reproduces the bug and see it fail before fixing it" : passesNow(run) ? `${run} failed with the new test before the fix and passes now` : `${run} reproduced the bug; it must pass on this tree`
-      });
-      break;
+  for (const mode of modesOf(work)) {
+    switch (mode) {
+      case "bug-fix": {
+        const run = work.reproduced;
+        out.push({
+          label: "Bug reproduced, then fixed",
+          isMet: run !== null && passesNow(run),
+          note: run === null ? "no check has failed with a test in the change yet: write a test that reproduces the bug and see it fail before fixing it" : passesNow(run) ? `${run} failed with the new test before the fix and passes now` : `${run} reproduced the bug; it must pass on this tree`
+        });
+        break;
+      }
+      case "migration":
+        out.push({ label: "Rollback for the migration", isMet: hasRollback(loop.changed), note: hasRollback(loop.changed) ? "a rollback is in the change" : "add a down migration or a written rollback step (a changed file named down, rollback or revert)" });
+        break;
+      case "release": {
+        const parts = releaseParts(loop.changed);
+        out.push({ label: "Version and changelog together", isMet: parts.version && parts.changelog, note: parts.version && parts.changelog ? "both changed" : `still to change: ${[parts.version ? "" : "the version", parts.changelog ? "" : "the changelog"].filter((one) => one !== "").join(" and ")}` });
+        break;
+      }
+      case "hotfix": {
+        const isSmall = loop.changed.length <= HOTFIX_LIMIT.files && loop.size.lines <= HOTFIX_LIMIT.lines;
+        out.push({ label: "Hotfix kept small", isMet: true, note: isSmall ? `${loop.changed.length} files, ${loop.size.lines} lines` : `${loop.changed.length} files, ${loop.size.lines} lines: past a hotfix's ${HOTFIX_LIMIT.files} files or ${HOTFIX_LIMIT.lines} lines; bug fix mode fits better` });
+        break;
+      }
+      case "spike":
+        out.push({ label: "Not a spike", isMet: false, note: "spike mode: an experiment never ships; switch to the mode the real work needs (/devloop mode) to ship it" });
+        break;
+      case "reverse": {
+        out.push({ label: "Investigation approved", isMet: work.phase === "rebuild", note: work.phase === "rebuild" ? "rebuilding from the approved ledger" : "still investigating: a person approves the ledger with /devloop mode rebuild" });
+        const copied = loop.evidence.copied;
+        const isScanned = loop.evidence.tree === loop.tree && copied !== undefined;
+        const compared = loop.evidence.compared ?? 0;
+        const cap = loop.evidence.isReferenceCapped === true ? " (only the first 400 studied files were compared)" : "";
+        out.push({
+          label: "No code copied from the studied source",
+          isMet: isScanned && compared > 0 && copied.length === 0,
+          note: !isScanned ? "not compared on this tree yet: it runs with verification" : compared === 0 ? "nothing to compare with: put the studied material under a modes.references folder (ignored files count), so added lines can be checked against it" : copied.length === 0 ? `no run of lines matches the ${compared} studied files${cap}` : `${copied.slice(0, 4).map((one) => `${one.file}:${one.from}-${one.to}`).join(", ")} match the studied material: write it from the concept instead`
+        });
+        break;
+      }
+      default:
+        break;
     }
-    case "migration":
-      out.push({ label: "Rollback for the migration", isMet: hasRollback(loop.changed), note: hasRollback(loop.changed) ? "a rollback is in the change" : "add a down migration or a written rollback step (a changed file named down, rollback or revert)" });
-      break;
-    case "release": {
-      const parts = releaseParts(loop.changed);
-      out.push({ label: "Version and changelog together", isMet: parts.version && parts.changelog, note: parts.version && parts.changelog ? "both changed" : `still to change: ${[parts.version ? "" : "the version", parts.changelog ? "" : "the changelog"].filter((one) => one !== "").join(" and ")}` });
-      break;
-    }
-    case "hotfix": {
-      const isSmall = loop.changed.length <= HOTFIX_LIMIT.files && loop.size.lines <= HOTFIX_LIMIT.lines;
-      out.push({ label: "Hotfix kept small", isMet: true, note: isSmall ? `${loop.changed.length} files, ${loop.size.lines} lines` : `${loop.changed.length} files, ${loop.size.lines} lines: past a hotfix's ${HOTFIX_LIMIT.files} files or ${HOTFIX_LIMIT.lines} lines; bug fix mode fits better` });
-      break;
-    }
-    case "spike":
-      out.push({ label: "Not a spike", isMet: false, note: "spike mode: an experiment never ships; switch to the mode the real work needs (/devloop mode) to ship it" });
-      break;
-    case "reverse": {
-      out.push({ label: "Investigation approved", isMet: work.phase === "rebuild", note: work.phase === "rebuild" ? "rebuilding from the approved ledger" : "still investigating: a person approves the ledger with /devloop mode rebuild" });
-      const copied = loop.evidence.copied;
-      const isScanned = loop.evidence.tree === loop.tree && copied !== undefined;
-      const compared = loop.evidence.compared ?? 0;
-      const cap = loop.evidence.isReferenceCapped === true ? " (only the first 400 studied files were compared)" : "";
-      out.push({
-        label: "No code copied from the studied source",
-        isMet: isScanned && compared > 0 && copied.length === 0,
-        note: !isScanned ? "not compared on this tree yet: it runs with verification" : compared === 0 ? "nothing to compare with: put the studied material under a modes.references folder (ignored files count), so added lines can be checked against it" : copied.length === 0 ? `no run of lines matches the ${compared} studied files${cap}` : `${copied.slice(0, 4).map((one) => `${one.file}:${one.from}-${one.to}`).join(", ")} match the studied material: write it from the concept instead`
-      });
-      break;
-    }
-    default:
-      break;
   }
   return out;
 }
@@ -5314,7 +5326,7 @@ function pushSends(committable, sent, seen = { hidden: [], differs: [], differCo
 }
 
 // hooks/records.ts
-var HARNESS_VERSION = "0.9.1";
+var HARNESS_VERSION = "0.10.0";
 var str = (maxLength = 300) => ({ type: "string", maxLength });
 var text = (maxLength = 300) => ({ type: "string", maxLength });
 var nullableText = (maxLength = 300) => ({ type: ["string", "null"], maxLength });

@@ -33,7 +33,7 @@ import { guardNow, handoffFor } from './cachecmd'
 import { finishEval, historyOf } from './evals'
 import { foldInbox, heartbeat, stampCall, stampPrompt, stampStop } from './portability'
 import { backstop, firstLine, groundingMode, isLook, isQuestionOfFact, NUDGE, ownWords } from './grounding'
-import { askPending, modeCommand, modeLine, notePlan, noteTouched, proposeMode, weigh, workOf } from './work'
+import { askPending, decideMode, hintLine, modeCommand, modeLine, notePlan, noteTouched, weigh, workOf } from './work'
 import { modeWriteRefusal, ownWork } from './modes'
 import { checksForChange, isAtLimit, limitLines, NO_LIMIT } from './limits'
 import { countFailedRound, limitNow, notePassing, reachLimit } from './rounds'
@@ -191,12 +191,13 @@ export const TOOL_SPECS = [
   {
     name: 'devloop_mode',
     description:
-      'Proposes a work mode when the one devloop holds does not fit the request (for example a read-only audit labelled feature build). It never switches: the person is asked at their next prompt. Modes: small-fix, bug-fix, feature, refactor, hotfix, deps, migration, docs, spike, release, reverse, audit.',
+      'Sets the work mode from what the person asked: you decide it, devloop\'s signals only hint. A choice that only adds rails (from small fix to another mode, or a side mode beside work under way, as in "bug fix + refactor") is made at once and the person is told; anything else (leaving a mode with rails, docs or spike, reverse engineering, a mode the person set) is asked of the person. Modes: small-fix, bug-fix, feature, refactor, hotfix, deps, migration, docs, spike, release, reverse, audit.',
     inputSchema: {
       type: 'object',
       properties: {
-        mode: { type: 'string', description: 'The mode to propose' },
-        reason: { type: 'string', description: 'Why it fits the request better, in a sentence' },
+        mode: { type: 'string', description: 'The mode the request calls for' },
+        reason: { type: 'string', description: 'Why it fits the request, in a sentence' },
+        as: { type: 'string', enum: ['main', 'side'], description: 'main replaces the main mode; side adds it beside the main one. Left out: side when work is under way in a mode other than small fix, main otherwise' },
       },
       required: ['mode', 'reason'],
     },
@@ -510,6 +511,8 @@ const fresh = () => ({
   },
   /** The session a cache-guard handoff for this folder was mentioned in (DESIGN 4.14): once per session. */
   handoffToldIn: null as string | null,
+  /** A mode switch a person approved at a stop, said to the agent with the next prompt. */
+  modeSwitchSaid: null as string | null,
   /**
    * The keep-warm guarantee (DESIGN 4.14): whether a person's prompt came in
    * since the last stop, and the tree that stop saw. A turn no person started
@@ -1092,7 +1095,10 @@ export const register: Register = on => {
     const loop = await save($, at.root, before => ({ ...before, verify: { ...before.verify, rounds: 0, blockedTree: null }, blocked: null, refusals: { rule: '', count: 0 } }))
     // Work modes: the person's own words weigh the modes, and a suggestion waiting is asked now, while the person is here.
     await weigh($, at, cfg, ownWords(e.text)).catch(() => undefined)
-    const switched = await askPending($, at).catch(() => null)
+    const askedNow = await askPending($, at).catch(() => null)
+    // A switch approved at the last stop is said with this prompt, as one approved now is.
+    const switched = askedNow ?? live.modeSwitchSaid
+    live.modeSwitchSaid = null
     // Grounding (DESIGN 4.15): a person's question of fact gets one line of context, and its stop the backstop.
     const isQuestion = groundingMode(cfg) !== 'off' && isQuestionOfFact(e.text, cfg.grounding.also, cfg.grounding.never)
     live.grounding = { ...live.grounding, turn: null, isPending: true, isQuestion, prompt: firstLine(e.text), looks: 0, isRefused: false, isDone: false, startTree: live.lastStopTree ?? loop.tree }
@@ -1143,7 +1149,8 @@ export const register: Register = on => {
     const rea = workNow.mode === 'reverse' ? ((await $.tool.list().catch(() => [])).some(one => /^mcp__(?:plugin_)?[\w-]*rea[\w-]*__/i.test(one.name)) ? ' REA\'s tools are connected: investigate with them and cite their Evidence IDs in the ledger.' : ' REA (github.com/morluto/rea) is not connected; the person can add it with `npx rea-agents setup`, run outside this project.') : ''
     // A thread's first prompt always says the mode and why, with the branch's size beside this session's, so a mode that does not fit shows at once.
     const sizes = isNewThread ? { branch: loop.changed.length, own: ownWork(loop, workNow).changed.length } : undefined
-    sources.push({ key: 'mode', label: 'mode', priority: 2, text: workNow.mode === 'spec' || (workNow.mode === 'small-fix' && workNow.pending === null) ? null : `${modeLine(workNow)}${rea}` })
+    sources.push({ key: 'mode', label: 'mode', priority: 2, text: workNow.mode === 'spec' || (workNow.mode === 'small-fix' && workNow.pending === null && (workNow.also ?? []).length === 0) ? null : `${modeLine(workNow)}${rea}` })
+    sources.push({ key: 'mode-hint', label: 'mode hint', priority: 1, text: hintLine(workNow), isEphemeral: true })
     sources.push({ key: 'mode-start', label: 'mode at the start', priority: 1, text: sizes === undefined || workNow.mode === 'spec' ? null : modeLine(workNow, sizes), isEphemeral: true })
     sources.push({ key: 'mode-switch', label: 'mode switched', priority: 0, text: switched, isEphemeral: true })
     sources.push({ key: 'policy', label: 'policy', priority: 1, text: policyFacts(cfg, modeInForce(at) === 'observe' ? 'observe' : 'enforce') })
@@ -1354,7 +1361,7 @@ export const register: Register = on => {
           const rel = spelled.rel ?? ''
           const isExempt = loop.allow.some(one => one.kind === 'path' && matches(rel, one.value))
           // The work mode's write rails (hooks/modes.ts): refactor locks the tests, reverse engineering's investigation keeps product code read-only.
-          const railed = isOptedIn && !isEval && !isReviewer && !isExempt ? modeWriteRefusal(loop.phase === 'idle' ? loop.work : null, spelled.rel, cfg) : null
+          const railed = isOptedIn && !isEval && !isReviewer && !isExempt ? modeWriteRefusal(loop.phase === 'idle' ? loop.work : null, spelled.rel, cfg, spelled.rel === null ? undefined : !(await $.fs.exists(`${at.root}/${spelled.rel}`).catch(() => true))) : null
           if (railed !== null) {
             refusals.push(railed)
           }
@@ -2048,9 +2055,18 @@ export const register: Register = on => {
     if (!isPersonTurn && !isSameTurn && e.stop_hook_active !== true && snap.tree !== null && snap.tree === lastStopTree) {
       return below
     }
-    // Work modes: the tree's signals (files, size, plan, agents) are weighed at each stop; a suggestion waits for the person's next prompt.
+    // Work modes: the tree's signals (files, size, plan) are weighed at each stop, and a suggestion is asked there and
+    // then, while the person is watching the turn end, rather than at their next prompt. Never inside a stop the gate
+    // is already holding (the agent is fixing), and never for a subagent's turn.
     if (snap.tree !== lastStopTree) {
-      await weigh($, at, first.cfg, '').catch(() => undefined)
+      await weigh($, at, first.cfg, '', before => withSnapshot(before, snap, first.cfg)).catch(() => undefined)
+    }
+    // A proposal waiting for the person (the agent's, through devloop_mode) is asked as its turn ends, changed tree or not.
+    if (e.stop_hook_active !== true) {
+      const said = await askPending($, at).catch(() => null)
+      if (said !== null) {
+        live.modeSwitchSaid = said
+      }
     }
     // Grounding's backstop (DESIGN 4.15) runs before the ordinary stop gate and never replaces it: a refusal ends this stop
     // here, and the next stop is judged in full. Its catch lets the stop through: it is advice about an answer, not a guard
@@ -2293,7 +2309,7 @@ export const register: Register = on => {
     }
     const field = (key: string): string => (typeof (e as unknown as Record<string, unknown>)[key] === 'string' ? String((e as unknown as Record<string, unknown>)[key]).trim() : '')
 
-    return { result: await proposeMode($, at, policy.cfg, field('mode'), field('reason')) }
+    return { result: await decideMode($, at, policy.cfg, field('mode'), field('reason'), field('as')) }
   }).catch(() => ({ result: 'devloop: the mode could not be proposed. Say it in your report.' }))
 
   // A friction report: recorded, grouped, never blocking (skills note 1).

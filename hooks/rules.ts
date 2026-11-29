@@ -2855,11 +2855,14 @@ export const LEDGER_DIR = '.devloop/investigations/'
  * Judged for file tools and shell writes alike; a person lifts either for
  * one turn with /devloop allow. Only outside a spec (a spec has its own locks).
  */
-export function modeWriteRefusal(work: { mode: string; phase: 'investigate' | 'rebuild' | null } | null | undefined, rel: string | null, cfg: Pick<Config, 'tests' | 'modes'>): { rule: string; reason: string } | null {
+export function modeWriteRefusal(work: { mode: string; also?: readonly string[]; phase: 'investigate' | 'rebuild' | null } | null | undefined, rel: string | null, cfg: Pick<Config, 'tests' | 'modes'>, isNew?: boolean): { rule: string; reason: string } | null {
   if (work === null || work === undefined || rel === null || rel === '') {
     return null
   }
-  if (work.mode === 'refactor' && matchesAny(rel, cfg.tests)) {
+  // A side mode's rails hold as the main mode's do (a refactor beside a bug fix still locks the tests).
+  const isIn = (mode: string): boolean => work.mode === mode || (work.mode !== 'spec' && (work.also ?? []).includes(mode))
+  // Beside a bug fix, a refactor still locks the tests it has, but a new test file (the one that reproduces the bug) may be written.
+  if (isIn('refactor') && matchesAny(rel, cfg.tests) && !(isIn('bug-fix') && isNew === true)) {
     return { rule: 'mode-rails', reason: `Refactor mode locks the tests: ${rel} is a test file, and a refactor that needs its tests changed has changed behaviour. Make the code pass the tests as they are; if the behaviour change is wanted, say so and stop: a person can switch the mode (/devloop mode) or allow it for one turn with /devloop allow ${rel}.` }
   }
   if (work.mode === 'reverse' && work.phase !== 'rebuild' && !rel.startsWith(LEDGER_DIR) && !matchesAny(rel, cfg.modes.references)) {

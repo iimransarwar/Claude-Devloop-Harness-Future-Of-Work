@@ -25,7 +25,7 @@ export const ACTIONS: readonly Action[] = [
   { name: 'findings', description: 'Review findings: open, deferred backlog, resolved', argumentHint: 'resolve <id> <note>' },
   { name: 'followups', description: 'The pull requests the harness watches for you', argumentHint: 'stop [n]' },
   { name: 'gate', description: 'Prove the gate now and answer with an exit code, for CI' },
-  { name: 'mode', description: 'Show the work mode, or switch it (bug, feature, refactor, hotfix, reverse, …)', argumentHint: '[<mode> | auto | rebuild]' },
+  { name: 'mode', description: 'Show the work mode, switch it, or add a side mode (bug, feature, refactor, hotfix, reverse, …)', argumentHint: '[<mode> | add <mode> | drop <mode> | auto | rebuild]' },
   { name: 'handoff', description: 'Append a facts-only handoff entry, or show earlier ones', argumentHint: 'show [n] | export <path>' },
   { name: 'help', description: 'Every devloop action, one per line', isPolicyFree: true },
   { name: 'hooks', description: 'A pre-push git hook that refuses a push that is not green', argumentHint: 'install | remove' },

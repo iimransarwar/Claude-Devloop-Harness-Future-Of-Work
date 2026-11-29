@@ -227,7 +227,11 @@ export type Work = {
   /** Modes a person declined in this change, with the score they had: suggested again only at twice that. */
   declined: Partial<Record<WorkMode, number>>
   /** A suggestion waiting for the person's next prompt. */
-  pending: { mode: WorkMode; why: string; isWorded?: boolean } | null
+  pending: { mode: WorkMode; why: string; isWorded?: boolean; isSide?: boolean } | null
+  /** Side modes beside the main one: their rails join the main mode's (strictest wins); none removes a rail. */
+  also?: WorkMode[]
+  /** What the signals last hinted at, told to the agent once: it decides whether the mode fits. */
+  hint?: { mode: WorkMode; why: string } | null
   /**
    * Where this session started: the tree and the changed files then, so the
    * modes weigh this session's own work rather than everything the branch

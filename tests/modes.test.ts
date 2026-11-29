@@ -6,7 +6,7 @@ import { describe, expect, test } from 'claude-code/testing'
 import { DEFAULTS, parseConfig } from '../hooks/config'
 import { modeRows, tierFor } from '../hooks/gate'
 import {
-  copiedRuns, isPlanCheckDue, modeNamed, modeWriteRefusal, ownWork, planSettings, ranNoTests, readPlan, referenceLines, scoreModes, signalsOf, suggestMode, withRails, workOf,
+  copiedRuns, isPlanCheckDue, modeNamed, modeWriteRefusal, ownWork, promoted, reproductionAfter, planSettings, ranNoTests, readPlan, referenceLines, scoreModes, signalsOf, suggestMode, withRails, workOf,
 } from '../hooks/modes'
 import type { Signals } from '../hooks/modes'
 import { classify } from '../hooks/output'
@@ -59,7 +59,7 @@ describe('signals and suggestions', () => {
     expect(cfg.modes).toEqual(DEFAULTS.modes)
     expect(errors).toEqual([
       'modes.other: unknown field',
-      'modes.auto: expected "suggest", "apply" or "off"; using "suggest"',
+      'modes.auto: expected "suggest", "apply" or "off"; using "apply"',
       'modes.modelCalls: expected a whole number from 0 to 100; using 10',
       'modes.relaxable: expected a list of "docs" and "spike"; using both',
       'modes.plans: expected a list of globs; using the default',
@@ -131,24 +131,26 @@ describe('rails on writes, risk and the gate', () => {
 })
 
 describe('through the hooks', () => {
-  test('a person\'s words bring a suggestion they approve; the agent hears the mode and its rails', async ($, on) => {
+  test('a person\'s words are a hint to the agent, never a switch or a dialog; the agent decides', async ($, on) => {
     const w = world(on, ON)
     await start($)
-    w.answer = 'Switch'
     await prompt($, 'the login page crashes when I click save')
-    expect(w.questions.some(one => /This looks like bug fix work \(you wrote "crashes"\)/.test(one))).toBe(true)
-    expect(workIn(w)).toMatchObject({ mode: 'bug-fix', isPinned: true })
-    const said = (w.contexts[w.contexts.length - 1] ?? []).join('\n')
-    expect(said).toMatch(/Mode: Bug fix/)
-  })
-  test('kept, it is not asked again for the same words', async ($, on) => {
-    const w = world(on, ON)
-    await start($)
-    w.answer = 'Keep small fix'
-    await prompt($, 'the login page crashes when I click save')
-    await prompt($, 'it still crashes on save')
-    expect(w.questions.filter(one => /bug fix work/.test(one))).toHaveLength(1)
+    expect(w.questions).toHaveLength(0)
     expect(workIn(w)?.mode).toBe('small-fix')
+    const said = (w.contexts[w.contexts.length - 1] ?? []).join('\n')
+    expect(said).toMatch(/signals point at bug fix \(you wrote "crashes"\); they read words and files, not meaning/)
+    // Under "suggest" the agent's choice is asked of the person.
+    w.answer = 'Switch'
+    expect(String((await $.tool.call({ tool: 'mcp__devloop__devloop_mode', mode: 'bug-fix', reason: 'saving crashes' })).result)).toMatch(/^Proposed/)
+    await prompt($, 'go on')
+    expect(workIn(w)).toMatchObject({ mode: 'bug-fix', isPinned: true })
+  })
+  test('naming modes is no request for one: "bug fix + refactor" switches nothing by itself (field report)', async ($, on) => {
+    const w = world(on, CONFIG)
+    await start($)
+    await prompt($, 'Yes this is what i need really - A main mode plus side modes, for example "Small fix + Docs" or "Bug fix + Refactor".')
+    expect(workIn(w)?.mode).toBe('small-fix')
+    expect(w.questions).toHaveLength(0)
   })
   test('only a person switches with /devloop mode; the agent is told it is theirs', async ($, on) => {
     const w = world(on, ON)
@@ -193,16 +195,15 @@ describe('fixes from the review of 0.9.0', () => {
     await prompt($, 'add support for exporting albums, then implement the new feature')
     expect(workIn(w)?.mode).toBe('refactor')
   })
-  test('a declined permission drops the suggestion: it is not asked at every prompt', async ($, on) => {
+  test('a declined permission drops the proposal: it is not asked at every prompt', async ($, on) => {
     const w = world(on, ON)
     await start($)
-    w.answer = 'Switch'
     let asked = 0
     w.onAsk = () => {
       asked += 1
       w.answer = asked === 1 ? 'Switch' : 'No'
     }
-    await prompt($, 'study this repo and borrow the features we can use')
+    await $.tool.call({ tool: 'mcp__devloop__devloop_mode', mode: 'reverse', reason: 'study the repo' })
     await prompt($, 'go on')
     await prompt($, 'go on')
     expect(workIn(w)?.mode).toBe('small-fix')
@@ -230,17 +231,16 @@ describe('a read-only audit (field report: an audit was labelled small fix, then
     expect(ownWork({ ...at, changed: [...branch, 'src/new.ts'], tree: 't1', size: { files: 214, lines: 32270 } }, { start })).toEqual({ changed: ['src/new.ts'], lines: 4, isClean: false })
     expect(ownWork({ ...at, tree: 't2' }, { start: { ...start, touched: ['src/f3.ts'] } })).toMatchObject({ changed: ['src/f3.ts'], isClean: false })
   })
-  test('through the hooks: a branch of 213 files and an audit request suggest an audit, which ends once a file changes', async ($, on) => {
-    const w = world(on, ON)
+  test('through the hooks: a branch of 213 files and an audit request hint at an audit, which ends once a file changes', async ($, on) => {
+    const w = world(on, CONFIG)
     for (const file of branch) {
       change(w, file)
     }
     await start($)
-    w.answer = 'Switch'
     await prompt($, 'audit the photo vault\'s encryption with three read-only subagents')
-    expect(w.questions.some(one => /This looks like audit work \(you wrote "audit"/.test(one))).toBe(true)
-    expect(workIn(w)?.mode).toBe('audit')
-    expect(w.questions.some(one => /feature build/.test(one))).toBe(false)
+    expect((w.contexts[w.contexts.length - 1] ?? []).join('\n')).toMatch(/signals point at audit/)
+    expect(String((await $.tool.call({ tool: 'mcp__devloop__devloop_mode', mode: 'audit', reason: 'a read-only review' })).result)).toMatch(/^Mode: Audit/)
+    expect(w.questions).toHaveLength(0)
     change(w, 'src/fix.ts')
     await edit($, '/repo/src/fix.ts')
     await prompt($, 'now fix the first finding')
@@ -257,19 +257,18 @@ describe('a read-only audit (field report: an audit was labelled small fix, then
     expect(said).toMatch(/Mode: Small fix \(the default; the branch differs from its base in 30 files, this session has changed 0\)/)
     expect(said).toMatch(/devloop_mode tool/)
   })
-  test('the agent proposes a mode; only the person switches it', async ($, on) => {
-    const w = world(on, ON)
+  test('the agent\'s choice: rail-adding ones at once with a toast; leaving a mode a person set is asked', async ($, on) => {
+    const w = world(on, CONFIG)
     await start($)
-    const r = await $.tool.call({ tool: 'mcp__devloop__devloop_mode', mode: 'audit', reason: 'the request is a read-only review' })
-    expect(String(r.result)).toMatch(/^Proposed: the person is asked at their next prompt/)
-    expect(workIn(w)?.mode).toBe('small-fix')
+    expect(String((await $.tool.call({ tool: 'mcp__devloop__devloop_mode', mode: 'audit', reason: 'the request is a read-only review' })).result)).toMatch(/^Mode: Audit\..*The person was told/)
+    expect(w.toasts.some(one => /mode: small fix -> audit \(the agent decided: the request is a read-only review\)/.test(one))).toBe(true)
     expect(String((await $.tool.call({ tool: 'mcp__devloop__devloop_mode', mode: 'spec', reason: 'x' })).result)).toMatch(/\/devloop spec/)
-    w.answer = 'Keep small fix'
+    await devloop($, 'mode refactor')
+    w.answer = 'Keep refactor'
+    expect(String((await $.tool.call({ tool: 'mcp__devloop__devloop_mode', mode: 'feature', reason: 'new behaviour', as: 'main' })).result)).toMatch(/^Proposed/)
     await prompt($, 'go on')
-    expect(w.questions.some(one => /audit work \(the agent proposed it: the request is a read-only review\)/.test(one))).toBe(true)
-    // A proposal is never a switch by itself, not even one the person let happen by itself.
-    expect(w.questions.every(one => !/Switch by itself/.test(one))).toBe(true)
-    expect(workIn(w)?.mode).toBe('small-fix')
+    expect(w.questions.some(one => /feature build work \(the agent proposed it: new behaviour\)/.test(one))).toBe(true)
+    expect(workIn(w)?.mode).toBe('refactor')
   })
   test('/devloop mode audit sets it', async ($, on) => {
     world(on, ON)
@@ -316,5 +315,111 @@ describe('fixes from the review of 0.9.1', () => {
     world(on, { ...CONFIG, modes: { ...DEFAULTS.modes, auto: 'off' } })
     await start($)
     expect(String((await $.tool.call({ tool: 'mcp__devloop__devloop_mode', mode: 'audit', reason: 'read-only' })).result)).toMatch(/modes.auto to "off"/)
+  })
+})
+
+test('by default ("apply") the agent\'s rail-adding choice is made without a dialog', async ($, on) => {
+  expect(DEFAULTS.modes.auto).toBe('apply')
+  const w = world(on, CONFIG)
+  await start($)
+  await $.tool.call({ tool: 'mcp__devloop__devloop_mode', mode: 'bug-fix', reason: 'saving crashes' })
+  expect(workIn(w)).toMatchObject({ mode: 'bug-fix', isPinned: false })
+  expect(w.questions).toHaveLength(0)
+})
+
+test('a proposal the agent makes is asked at the end of its turn, and the agent hears the switch with the next prompt', async ($, on) => {
+  const w = world(on, ON)
+  await start($)
+  await prompt($, 'go on')
+  w.answer = 'Switch'
+  change(w, 'package.json')
+  await $.tool.call({ tool: 'mcp__devloop__devloop_mode', mode: 'deps', reason: 'only manifests changed' })
+  await stop($)
+  expect(w.questions.some(one => /dependency upgrade work \(the agent proposed it: only manifests changed\)/.test(one))).toBe(true)
+  expect(workIn(w)?.mode).toBe('deps')
+  await prompt($, 'go on')
+  expect((w.contexts[w.contexts.length - 1] ?? []).join('\n')).toMatch(/Mode: Dependency upgrade/)
+})
+
+test('docs is not offered while this session has changed code (the work under way finishes in its own mode)', () => {
+  expect(best({ words: 'also update the readme', changed: ['hooks/a.ts', 'README.md'], lines: 40 })).toBeNull()
+  expect(best({ words: 'also update the readme', changed: ['README.md'], lines: 4 })?.mode).toBe('docs')
+})
+
+describe('side modes (a main mode plus side modes: "Bug fix + Refactor")', () => {
+  test('the rails join, strictest wins: a refactor beside a bug fix locks tests and runs them all; a hotfix beside adds its floor', () => {
+    const both = work({ mode: 'bug-fix', also: ['refactor'] })
+    expect(withRails(DEFAULTS, both).testing.scope).toBe('full')
+    expect(modeWriteRefusal(both, 'tests/a.test.ts', DEFAULTS)?.rule).toBe('mode-rails')
+    expect(tierFor({ ...FRESH, phase: 'idle', changed: ['docs/a.md'], work: work({ mode: 'docs', also: ['hotfix'] }) }, DEFAULTS)).toBe('high')
+    expect(modeRows(loopWith({ mode: 'bug-fix', also: ['release'] })).map(one => one.label)).toEqual(['Bug reproduced, then fixed', 'Version and changelog together'])
+  })
+  test('beside work under way the agent\'s new mode joins as a side mode; the row names both', async ($, on) => {
+    const w = world(on, CONFIG)
+    await start($)
+    await $.tool.call({ tool: 'mcp__devloop__devloop_mode', mode: 'bug-fix', reason: 'saving crashes' })
+    change(w, 'src/a.ts')
+    await edit($, '/repo/src/a.ts')
+    expect(String((await $.tool.call({ tool: 'mcp__devloop__devloop_mode', mode: 'refactor', reason: 'the fix needs the store split' })).result)).toMatch(/^Mode: Bug fix \+ Refactor\./)
+    expect(workIn(w)).toMatchObject({ mode: 'bug-fix', also: ['refactor'] })
+    expect(await devloop($, 'mode')).toMatch(/^Mode: Bug fix \+ Refactor/)
+    expect(String((await $.tool.call({ tool: 'mcp__devloop__devloop_mode', mode: 'audit', reason: 'x', as: 'side' })).result)).toMatch(/cannot sit beside/)
+  })
+  test('a person adds and drops side modes; closing the change carries a side mode on as the next main one', async ($, on) => {
+    const w = world(on, CONFIG)
+    await start($)
+    expect(await devloop($, 'mode add docs')).toMatch(/^Mode: Small fix \+ Docs\./)
+    expect(await devloop($, 'mode drop docs')).toBe('Mode: Small fix.')
+    await devloop($, 'mode add refactor')
+    await devloop($, 'done')
+    expect(workIn(w)).toMatchObject({ mode: 'refactor', also: [] })
+  })
+})
+
+describe('fixes from the review of 0.10.0', () => {
+  test('docs or spike beside another mode is the person\'s choice, and only where modes.relaxable lists it', async ($, on) => {
+    const w = world(on, { ...CONFIG, modes: { ...DEFAULTS.modes, relaxable: ['docs'] } })
+    await start($)
+    await $.tool.call({ tool: 'mcp__devloop__devloop_mode', mode: 'bug-fix', reason: 'saving crashes' })
+    expect(String((await $.tool.call({ tool: 'mcp__devloop__devloop_mode', mode: 'spike', reason: 'try it', as: 'side' })).result)).toMatch(/modes.relaxable does not allow it/)
+    expect(await devloop($, 'mode add spike')).toMatch(/modes.relaxable does not allow it/)
+    expect(String((await $.tool.call({ tool: 'mcp__devloop__devloop_mode', mode: 'docs', reason: 'the readme', as: 'side' })).result)).toMatch(/^Proposed/)
+    expect(workIn(w)).toMatchObject({ mode: 'bug-fix', also: [] })
+  })
+  test('the agent never drops side modes by itself: a main-only mode with sides is asked', async ($, on) => {
+    const w = world(on, CONFIG)
+    await start($)
+    await devloop($, 'mode add hotfix')
+    await devloop($, 'mode auto')
+    expect(String((await $.tool.call({ tool: 'mcp__devloop__devloop_mode', mode: 'audit', reason: 'review it' })).result)).toMatch(/^Proposed/)
+    expect(workIn(w)?.also).toEqual(['hotfix'])
+  })
+  test('a bug fix kept as a side keeps its reproduction across a main switch', () => {
+    expect(reproductionAfter({ also: ['bug-fix'], reproduced: 'npm test' }, 'refactor')).toBe('npm test')
+    expect(reproductionAfter({ also: [], reproduced: 'npm test' }, 'refactor')).toBeNull()
+    expect(reproductionAfter({ also: ['bug-fix'], reproduced: 'npm test' }, 'bug-fix')).toBeNull()
+  })
+  test('beside a bug fix, a refactor lets a new test file be written, and still locks the ones there', () => {
+    const both = work({ mode: 'refactor', also: ['bug-fix'] })
+    expect(modeWriteRefusal(both, 'tests/new.test.ts', DEFAULTS, true)).toBeNull()
+    expect(modeWriteRefusal(both, 'tests/old.test.ts', DEFAULTS, false)?.rule).toBe('mode-rails')
+    expect(modeWriteRefusal(work({ mode: 'refactor' }), 'tests/new.test.ts', DEFAULTS, true)?.rule).toBe('mode-rails')
+  })
+  test('closing says which mode carries on, and a feature carried on keeps its plan', async ($, on) => {
+    world(on, CONFIG)
+    await start($)
+    await devloop($, 'mode add refactor')
+    expect(await devloop($, 'done')).toMatch(/The side mode carries on: the next change is refactor/)
+    expect(promoted(work({ mode: 'bug-fix', also: ['feature'], plan: { path: 'p.md', hash: 'h', done: 1, total: 3, tasks: [], settings: null } }))?.plan?.path).toBe('p.md')
+  })
+  test('a proposal from a turn that changed nothing is asked at that turn\'s stop', async ($, on) => {
+    const w = world(on, ON)
+    await start($)
+    await prompt($, 'go on')
+    await stop($)
+    w.answer = 'Switch'
+    await $.tool.call({ tool: 'mcp__devloop__devloop_mode', mode: 'audit', reason: 'read-only' })
+    await stop($)
+    expect(workIn(w)?.mode).toBe('audit')
   })
 })
