@@ -510,6 +510,8 @@ const fresh = () => ({
   },
   /** The session a cache-guard handoff for this folder was mentioned in (DESIGN 4.14): once per session. */
   handoffToldIn: null as string | null,
+  /** A mode switch a person approved at a stop, said to the agent with the next prompt. */
+  modeSwitchSaid: null as string | null,
   /**
    * The keep-warm guarantee (DESIGN 4.14): whether a person's prompt came in
    * since the last stop, and the tree that stop saw. A turn no person started
@@ -1092,7 +1094,10 @@ export const register: Register = on => {
     const loop = await save($, at.root, before => ({ ...before, verify: { ...before.verify, rounds: 0, blockedTree: null }, blocked: null, refusals: { rule: '', count: 0 } }))
     // Work modes: the person's own words weigh the modes, and a suggestion waiting is asked now, while the person is here.
     await weigh($, at, cfg, ownWords(e.text)).catch(() => undefined)
-    const switched = await askPending($, at).catch(() => null)
+    const askedNow = await askPending($, at).catch(() => null)
+    // A switch approved at the last stop is said with this prompt, as one approved now is.
+    const switched = askedNow ?? live.modeSwitchSaid
+    live.modeSwitchSaid = null
     // Grounding (DESIGN 4.15): a person's question of fact gets one line of context, and its stop the backstop.
     const isQuestion = groundingMode(cfg) !== 'off' && isQuestionOfFact(e.text, cfg.grounding.also, cfg.grounding.never)
     live.grounding = { ...live.grounding, turn: null, isPending: true, isQuestion, prompt: firstLine(e.text), looks: 0, isRefused: false, isDone: false, startTree: live.lastStopTree ?? loop.tree }
@@ -2048,9 +2053,17 @@ export const register: Register = on => {
     if (!isPersonTurn && !isSameTurn && e.stop_hook_active !== true && snap.tree !== null && snap.tree === lastStopTree) {
       return below
     }
-    // Work modes: the tree's signals (files, size, plan, agents) are weighed at each stop; a suggestion waits for the person's next prompt.
+    // Work modes: the tree's signals (files, size, plan) are weighed at each stop, and a suggestion is asked there and
+    // then, while the person is watching the turn end, rather than at their next prompt. Never inside a stop the gate
+    // is already holding (the agent is fixing), and never for a subagent's turn.
     if (snap.tree !== lastStopTree) {
-      await weigh($, at, first.cfg, '').catch(() => undefined)
+      await weigh($, at, first.cfg, '', before => withSnapshot(before, snap, first.cfg)).catch(() => undefined)
+      if (e.stop_hook_active !== true) {
+        const said = await askPending($, at).catch(() => null)
+        if (said !== null) {
+          live.modeSwitchSaid = said
+        }
+      }
     }
     // Grounding's backstop (DESIGN 4.15) runs before the ordinary stop gate and never replaces it: a refusal ends this stop
     // here, and the next stop is judged in full. Its catch lets the stop through: it is advice about an answer, not a guard

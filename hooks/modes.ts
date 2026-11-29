@@ -200,7 +200,9 @@ export function signalsOf(input: Signals, cfg: Pick<Config, 'blastRadius' | 'mod
   const out: Weighted[] = []
   for (const one of WORDS) {
     const said = input.words.match(one.pattern)?.[0]
-    if (said !== undefined && (one.mode !== 'audit' || input.isClean)) {
+    // An audit holds only while nothing changed; docs only while nothing but documentation did (a code change under way is not docs work).
+    const isOpen = one.mode === 'audit' ? input.isClean : one.mode === 'docs' ? input.changed.every(file => DOC_FILE.test(file)) : true
+    if (said !== undefined && isOpen) {
       out.push({ mode: one.mode, weight: 4, why: `you wrote "${said.trim()}"`, isWords: true })
     }
   }

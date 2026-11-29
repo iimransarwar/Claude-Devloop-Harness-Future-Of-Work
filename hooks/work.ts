@@ -119,11 +119,13 @@ async function settle($: Engine, cfg: Config, words: string, s: Suggestion, loop
  * Under `modes.auto: "apply"` a rail-adding switch is made at once (a
  * pinned mode only ever gets a suggestion). Nothing switches under `off`.
  */
-export async function weigh($: Engine, at: Place, cfg: Config, words: string): Promise<void> {
+export async function weigh($: Engine, at: Place, cfg: Config, words: string, view?: (loop: Loop) => Loop): Promise<void> {
   if (cfg.modes.auto === 'off') {
     return
   }
-  const loop = await startSession($, at)
+  // `view`: the tree as a stop just read it, before the stop saves it (a shell's changes are not in the loop yet).
+  const kept = await startSession($, at)
+  const loop = view === undefined ? kept : view(kept)
   const now = workOf(loop)
   const own = ownWork(loop, now)
   // Docs mode ends by itself once a code file changes: back to small fix, which only adds rails.

@@ -119,7 +119,7 @@ var DEFAULTS = {
   testing: { scope: "targeted" },
   learning: { auto: "trial", repeats: 3, promoteHits: 3, maxTrial: 20, maxRuns: 3, at: "close" },
   library: { save: "auto" },
-  modes: { auto: "suggest", plans: ["docs/**/plans/*.md", "plans/*.md", "PLAN.md"], migrations: ["**/migrations/**", "**/migrate/**", "**/*.sql"], references: ["reference/**"], modelCalls: 10, relaxable: ["docs", "spike"] }
+  modes: { auto: "apply", plans: ["docs/**/plans/*.md", "plans/*.md", "PLAN.md"], migrations: ["**/migrations/**", "**/migrate/**", "**/*.sql"], references: ["reference/**"], modelCalls: 10, relaxable: ["docs", "spike"] }
 };
 var BUILTIN_SECRETS = [
   "**/.claude/cache-guard/handoffs",
@@ -639,7 +639,7 @@ function modes(v, errors) {
   if (v.auto === "suggest" || v.auto === "apply" || v.auto === "off") {
     auto = v.auto;
   } else if (v.auto !== undefined) {
-    errors.push('modes.auto: expected "suggest", "apply" or "off"; using "suggest"');
+    errors.push('modes.auto: expected "suggest", "apply" or "off"; using "apply"');
   }
   let modelCalls = d.modelCalls;
   if (typeof v.modelCalls === "number" && Number.isInteger(v.modelCalls) && v.modelCalls >= 0 && v.modelCalls <= 100) {
@@ -5314,7 +5314,7 @@ function pushSends(committable, sent, seen = { hidden: [], differs: [], differCo
 }
 
 // hooks/records.ts
-var HARNESS_VERSION = "0.9.1";
+var HARNESS_VERSION = "0.9.2";
 var str = (maxLength = 300) => ({ type: "string", maxLength });
 var text = (maxLength = 300) => ({ type: "string", maxLength });
 var nullableText = (maxLength = 300) => ({ type: ["string", "null"], maxLength });

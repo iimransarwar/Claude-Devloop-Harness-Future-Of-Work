@@ -59,7 +59,7 @@ describe('signals and suggestions', () => {
     expect(cfg.modes).toEqual(DEFAULTS.modes)
     expect(errors).toEqual([
       'modes.other: unknown field',
-      'modes.auto: expected "suggest", "apply" or "off"; using "suggest"',
+      'modes.auto: expected "suggest", "apply" or "off"; using "apply"',
       'modes.modelCalls: expected a whole number from 0 to 100; using 10',
       'modes.relaxable: expected a list of "docs" and "spike"; using both',
       'modes.plans: expected a list of globs; using the default',
@@ -317,4 +317,32 @@ describe('fixes from the review of 0.9.1', () => {
     await start($)
     expect(String((await $.tool.call({ tool: 'mcp__devloop__devloop_mode', mode: 'audit', reason: 'read-only' })).result)).toMatch(/modes.auto to "off"/)
   })
+})
+
+test('by default a switch backed by the person\'s words happens by itself; anything else is still asked', async ($, on) => {
+  expect(DEFAULTS.modes.auto).toBe('apply')
+  const w = world(on, CONFIG)
+  await start($)
+  await prompt($, 'the login page crashes when I click save')
+  expect(workIn(w)).toMatchObject({ mode: 'bug-fix', isPinned: false })
+  expect(w.questions.filter(one => /bug fix work/.test(one))).toHaveLength(0)
+})
+
+test('a suggestion the files bring at a stop is asked at that stop, and the agent hears the switch with the next prompt', async ($, on) => {
+  const w = world(on, ON)
+  await start($)
+  await prompt($, 'go on')
+  w.answer = 'Switch'
+  change(w, 'package.json')
+  change(w, 'package-lock.json')
+  await stop($)
+  expect(w.questions.some(one => /dependency upgrade work \(only dependency manifests changed\)/.test(one))).toBe(true)
+  expect(workIn(w)?.mode).toBe('deps')
+  await prompt($, 'go on')
+  expect((w.contexts[w.contexts.length - 1] ?? []).join('\n')).toMatch(/Mode: Dependency upgrade/)
+})
+
+test('docs is not offered while this session has changed code (the work under way finishes in its own mode)', () => {
+  expect(best({ words: 'also update the readme', changed: ['hooks/a.ts', 'README.md'], lines: 40 })).toBeNull()
+  expect(best({ words: 'also update the readme', changed: ['README.md'], lines: 4 })?.mode).toBe('docs')
 })

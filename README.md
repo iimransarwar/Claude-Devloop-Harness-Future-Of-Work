@@ -158,6 +158,7 @@ Just ask the agent for what you want. devloop works in the background.
 | `/devloop spec <name>` | Start a spec for bigger work. |
 | `/devloop approve` | Approve the spec. Its checks lock. |
 | `/devloop review` | Ask for an independent review now. |
+| `/devloop mode` | See the work mode and why; `/devloop mode <name>` switches it. |
 | `/devloop done` | Close the change after you have read it. |
 | `/devloop continue` | Let the agent keep going after the loop limit stopped it. |
 | `/devloop learn` | See the rules devloop has proposed from repeated failures. |
@@ -221,6 +222,41 @@ a pre-push git hook and CI.
 <p align="center">
   <img src="docs/images/spec-flow.svg" width="420" alt="The spec flow: you start a spec; the agent writes SPEC.md and one check per feature; the harness runs every check and flags one that already passes; you approve and the spec and tests lock; the agent builds one feature at a time and the harness runs that feature's check; when all pass the change goes through the normal loop.">
 </p>
+
+## Work modes
+
+devloop works out what kind of work is under way and adds the checks that
+kind of work needs. The mode shows in the bar above the prompt and in
+`/devloop`.
+
+| Mode | For | What devloop does differently |
+| --- | --- | --- |
+| Small fix | A typo, a config value, a one-function change. The default. | The usual checks at each stop, and a fast review for medium risk. |
+| Bug fix | Something that should work and does not. | A test must reproduce the bug first: it fails before the fix and passes after. The reviewer asks whether the root cause was fixed. |
+| Feature build | New behaviour built from a plan. | Tracks progress from the plan's tasks. The review waits until every task is done. |
+| Spec build | Work with acceptance criteria you approved (`/devloop spec`). | Each feature has its own check, and the tests lock once you approve. |
+| Refactor | New structure, the same behaviour. | Test files are locked, every test runs, and the reviewer looks for behaviour and interface changes. |
+| Hotfix | An urgent fix to something already released. | Always high risk. Past 5 files or 150 lines devloop suggests bug fix mode. The review asks what would roll it back. |
+| Dependency upgrade | Bumping libraries, the runtime or the toolchain. | Every test runs. The reviewer looks for breaking changes, and a new dependency is flagged for you. |
+| Migration | A change to stored data or its schema. | Always high risk. A rollback must exist, and the reviewer checks for data loss and locking. |
+| Docs | Documentation only. | No review needed. Ends by itself, back to small fix, once a code file changes. |
+| Spike | A throwaway experiment to learn something. | No review while working, and it can never ship to the default branch. |
+| Release | Cutting a version. | Every test runs. The version and the changelog must change together. Tagging stays yours. |
+| Reverse engineer | Understand how something works, then build your own version from the concepts. | First investigate: product code is read-only and findings go in a ledger. You approve the rebuild (`/devloop mode rebuild`), which needs parity checks. Code copied from the studied source shows as a gate row. |
+| Audit | A read-only review, audit or investigation whose result is a report. | The agent changes no files and reports each finding with its evidence. Ends by itself, back to small fix, once the session changes a file. |
+
+**How the mode changes.** devloop reads your words, the branch name, a plan
+in use and the files this session changed, not what the branch already held
+when the session began. It switches by itself when your words point at a mode
+that only adds checks. Otherwise it asks you (Switch / Keep) as soon as it
+notices, either at the end of the agent's turn or at your next prompt. The
+agent can propose a mode with the `devloop_mode` tool, but only you switch.
+A mode you set with `/devloop mode <name>` stays until you change it.
+Docs and Spike remove checks, so devloop always asks before either, offers
+only the ones `modes.relaxable` lists, and never offers Docs once the session
+has changed a code file.
+Set `modes.auto` to `"suggest"` to be asked about every switch, or `"off"`
+to switch only by hand.
 
 ## A policy in a few lines
 
