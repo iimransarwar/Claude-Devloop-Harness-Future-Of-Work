@@ -6,7 +6,7 @@ import { describe, expect, test } from 'claude-code/testing'
 import { DEFAULTS, parseConfig } from '../hooks/config'
 import { modeRows, tierFor } from '../hooks/gate'
 import {
-  copiedRuns, isPlanCheckDue, modeNamed, modeWriteRefusal, planSettings, ranNoTests, readPlan, referenceLines, scoreModes, signalsOf, suggestMode, withRails, workOf,
+  copiedRuns, isPlanCheckDue, modeNamed, modeWriteRefusal, ownWork, planSettings, ranNoTests, readPlan, referenceLines, scoreModes, signalsOf, suggestMode, withRails, workOf,
 } from '../hooks/modes'
 import type { Signals } from '../hooks/modes'
 import { classify } from '../hooks/output'
@@ -15,7 +15,7 @@ import type { Loop, Work } from '../types'
 import { change, CONFIG, devloop, edit, prompt, start, world } from './world'
 import type { World } from './world'
 
-const quiet: Signals = { words: '', branch: 'main', changed: [], lines: 0, plan: null, isSpec: false, agents: 0 }
+const quiet: Signals = { words: '', branch: 'main', changed: [], lines: 0, plan: null, isSpec: false, isClean: false }
 const best = (s: Partial<Signals>, current: Work['mode'] = 'small-fix') => suggestMode(current, scoreModes(signalsOf({ ...quiet, ...s }, DEFAULTS)), {}, DEFAULTS)
 const work = (w: Partial<Work>): Work => ({ ...workOf(FRESH), ...w })
 const loopWith = (w: Partial<Work>, more: Partial<Loop> = {}): Loop => ({ ...FRESH, work: work(w), changed: ['src/a.ts'], tree: 't1', ...more })
@@ -207,5 +207,73 @@ describe('fixes from the review of 0.9.0', () => {
     await prompt($, 'go on')
     expect(workIn(w)?.mode).toBe('small-fix')
     expect(w.questions.filter(one => /reverse engineer work/.test(one))).toHaveLength(1)
+  })
+})
+
+describe('a read-only audit (field report: an audit was labelled small fix, then feature build)', () => {
+  const branch = Array.from({ length: 213 }, (_, i) => `src/f${i}.ts`)
+  test('the request\'s words and a clean session point at an audit, whatever the branch already holds', () => {
+    expect(best({ words: 'run three read-only subagents to audit the encryption, deletion and erase', isClean: true })).toMatchObject({ mode: 'audit', isWorded: true })
+    // Once this session has changed something, an audit no longer fits.
+    expect(best({ words: 'audit the encryption', changed: ['src/a.ts'], lines: 4 })).toBeNull()
+  })
+  test('running agents are no signal, and a big change alone never switches by itself', () => {
+    // A big change alone scores under the threshold; with a plan it is suggested, but never as the person's words.
+    expect(best({ changed: branch, lines: 32266 })).toBeNull()
+    expect(best({ changed: branch, lines: 32266, plan: { path: 'docs/plans/x.md', total: 4 } })).toMatchObject({ mode: 'feature', isWorded: false })
+    expect(signalsOf({ ...quiet, words: 'audit it' }, DEFAULTS).some(one => /agents/.test(one.why))).toBe(false)
+  })
+  test('the modes weigh this session\'s own work: what the branch held at the start is not it', () => {
+    const start = { session: 's1', tree: 't0', changed: branch, lines: 32266, touched: [] }
+    const at = { changed: branch, size: { files: 213, lines: 32266 }, tree: 't0' }
+    expect(ownWork(at, { start })).toEqual({ changed: [], lines: 0, isClean: true })
+    expect(ownWork({ ...at, changed: [...branch, 'src/new.ts'], tree: 't1', size: { files: 214, lines: 32270 } }, { start })).toEqual({ changed: ['src/new.ts'], lines: 4, isClean: false })
+    expect(ownWork({ ...at, tree: 't2' }, { start: { ...start, touched: ['src/f3.ts'] } })).toMatchObject({ changed: ['src/f3.ts'], isClean: false })
+  })
+  test('through the hooks: a branch of 213 files and an audit request suggest an audit, which ends once a file changes', async ($, on) => {
+    const w = world(on, ON)
+    for (const file of branch) {
+      change(w, file)
+    }
+    await start($)
+    w.answer = 'Switch'
+    await prompt($, 'audit the photo vault\'s encryption with three read-only subagents')
+    expect(w.questions.some(one => /This looks like audit work \(you wrote "audit"/.test(one))).toBe(true)
+    expect(workIn(w)?.mode).toBe('audit')
+    expect(w.questions.some(one => /feature build/.test(one))).toBe(false)
+    change(w, 'src/fix.ts')
+    await edit($, '/repo/src/fix.ts')
+    await prompt($, 'now fix the first finding')
+    expect(workIn(w)).toMatchObject({ mode: 'small-fix', reason: 'the audit changed a file, so it is a change now' })
+  })
+  test('the first prompt says the mode, the branch\'s size beside the session\'s, and how to propose another', async ($, on) => {
+    const w = world(on, ON)
+    for (const file of branch.slice(0, 30)) {
+      change(w, file)
+    }
+    await start($)
+    await prompt($, 'go on')
+    const said = (w.contexts[w.contexts.length - 1] ?? []).join('\n')
+    expect(said).toMatch(/Mode: Small fix \(the default; the branch differs from its base in 30 files, this session has changed 0\)/)
+    expect(said).toMatch(/devloop_mode tool/)
+  })
+  test('the agent proposes a mode; only the person switches it', async ($, on) => {
+    const w = world(on, ON)
+    await start($)
+    const r = await $.tool.call({ tool: 'mcp__devloop__devloop_mode', mode: 'audit', reason: 'the request is a read-only review' })
+    expect(String(r.result)).toMatch(/^Proposed: the person is asked at their next prompt/)
+    expect(workIn(w)?.mode).toBe('small-fix')
+    expect(String((await $.tool.call({ tool: 'mcp__devloop__devloop_mode', mode: 'spec', reason: 'x' })).result)).toMatch(/\/devloop spec/)
+    w.answer = 'Keep small fix'
+    await prompt($, 'go on')
+    expect(w.questions.some(one => /audit work \(the agent proposed it: the request is a read-only review\)/.test(one))).toBe(true)
+    // A proposal is never a switch by itself, not even one the person let happen by itself.
+    expect(w.questions.every(one => !/Switch by itself/.test(one))).toBe(true)
+    expect(workIn(w)?.mode).toBe('small-fix')
+  })
+  test('/devloop mode audit sets it', async ($, on) => {
+    world(on, ON)
+    await start($)
+    expect(await devloop($, 'mode audit')).toMatch(/^Mode: Audit\./)
   })
 })

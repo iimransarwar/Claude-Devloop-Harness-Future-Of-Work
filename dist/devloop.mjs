@@ -4585,6 +4585,16 @@ var MODES = {
     isFullTests: false,
     isTestLocked: false,
     reviewBrief: "This change rebuilds behaviour studied elsewhere. Report code that looks copied from the studied source rather than written from its concepts, and behaviour the parity checks do not cover."
+  },
+  audit: {
+    label: "Audit",
+    summary: "a read-only review, audit or investigation whose deliverable is a report",
+    rails: "change no files: the findings go to the person as a report (each with its evidence: file and line, observed or inferred); subagents are briefed read-only; the mode ends by itself (back to small fix) once this session changes a file",
+    isRelaxing: false,
+    floor: null,
+    isFullTests: false,
+    isTestLocked: false,
+    reviewBrief: ""
   }
 };
 var MODE_NAMES = Object.keys(MODES);
@@ -5304,7 +5314,7 @@ function pushSends(committable, sent, seen = { hidden: [], differs: [], differCo
 }
 
 // hooks/records.ts
-var HARNESS_VERSION = "0.9.0";
+var HARNESS_VERSION = "0.9.1";
 var str = (maxLength = 300) => ({ type: "string", maxLength });
 var text = (maxLength = 300) => ({ type: "string", maxLength });
 var nullableText = (maxLength = 300) => ({ type: ["string", "null"], maxLength });

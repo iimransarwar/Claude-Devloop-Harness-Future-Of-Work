@@ -6,7 +6,7 @@ import type { Loop, Work, WorkMode } from '../types'
 export { workOf } from './modes'
 import type { Config } from './config'
 import { confirm } from './journal'
-import { DOC_FILE, HOTFIX_LIMIT, MODE_NAMES, MODES, modeNamed, readPlan, scoreModes, signalsOf, suggestMode, suggestionText, workOf } from './modes'
+import { DOC_FILE, HOTFIX_LIMIT, MODE_NAMES, MODES, modeNamed, ownWork, readPlan, scoreModes, signalsOf, suggestMode, suggestionText, workOf } from './modes'
 import type { Suggestion } from './modes'
 import { matchesAny } from './rules'
 import { loopOf, note, record, save } from './state'
@@ -46,19 +46,42 @@ export async function notePlan($: Engine, at: Place, cfg: Config, rel: string | 
   await save($, at.root, before => ({ ...before, work: { ...workOf(before), plan: { path: rel, hash, done: read.done, total: read.total, tasks: read.tasks, settings: read.settings } } }))
 }
 
-/** Running subagents, for the feature signal. */
-async function agentsNow($: Engine): Promise<number> {
-  const all = await $.agent.list().catch(() => [])
+/**
+ * The session's starting point, kept once per session: what the branch
+ * already held is not this session's work.
+ */
+async function startSession($: Engine, at: Place): Promise<Loop> {
+  const session = await $.session.id().catch(() => null) ?? 'unknown'
+  const loop = await loopOf($)
+  if (workOf(loop).start?.session === session) {
+    return loop
+  }
 
-  return all.filter(one => one.status === 'running' || one.status === 'pending').length
+  return save($, at.root, before => ({ ...before, work: { ...workOf(before), start: { session, tree: before.tree, changed: [...before.changed], lines: before.size.lines, touched: [] } } }))
+}
+
+/** A file this session wrote through a file tool: its own work even when the branch had already changed it. */
+export async function noteTouched($: Engine, at: Place, rel: string | null): Promise<void> {
+  if (rel === null || rel === '') {
+    return
+  }
+  const start = workOf(await loopOf($)).start
+  if (start === undefined || start === null || start.touched.includes(rel)) {
+    return
+  }
+  await save($, at.root, before => {
+    const now = workOf(before).start
+    return now === undefined || now === null || now.touched.includes(rel) ? before : { ...before, work: { ...workOf(before), start: { ...now, touched: [...now.touched, rel].slice(-200) } } }
+  })
 }
 
 /** The best mode the signals point at now, or null, with every mode that scored. */
-async function weighed($: Engine, cfg: Config, loop: Loop, words: string): Promise<{ best: Suggestion | null; candidates: WorkMode[] }> {
+async function weighed(cfg: Config, loop: Loop, words: string): Promise<{ best: Suggestion | null; candidates: WorkMode[] }> {
   const work = workOf(loop)
+  const own = ownWork(loop, work)
   const scored = scoreModes(signalsOf({
-    words, branch: loop.limit.branch ?? null, changed: loop.changed, lines: loop.size.lines,
-    plan: work.plan === null ? null : { path: work.plan.path, total: work.plan.total }, isSpec: loop.phase !== 'idle', agents: await agentsNow($),
+    words, branch: loop.limit.branch ?? null, changed: own.changed, lines: own.lines, isClean: own.isClean,
+    plan: work.plan === null ? null : { path: work.plan.path, total: work.plan.total }, isSpec: loop.phase !== 'idle',
   }, cfg))
 
   return { best: suggestMode(work.mode, scored, work.declined, cfg), candidates: scored.map(one => one.mode) }
@@ -78,7 +101,7 @@ async function settle($: Engine, cfg: Config, words: string, s: Suggestion, loop
   }
   modelCalls += 1
   const list = MODE_NAMES.map(name => `${name}: ${MODES[name].summary}`).join('\n')
-  const prompt = `Which kind of software work does this request describe? Answer with one name from the list and nothing else.\n\n${list}\n\nRequest: ${words.slice(0, 1500)}\nBranch: ${loop.limit.branch ?? 'unknown'}\nChanged files: ${loop.changed.slice(0, 20).join(', ') || 'none yet'}`
+  const prompt = `Which kind of software work does this request describe? Answer with one name from the list and nothing else.\n\n${list}\n\nRequest: ${words.slice(0, 1500)}\nBranch: ${loop.limit.branch ?? 'unknown'}\nFiles changed in this session: ${ownWork(loop, workOf(loop)).changed.slice(0, 20).join(', ') || 'none yet'}`
   const r = await $.model.complete({ model: 'haiku', prompt, maxTokens: 10 }).catch(() => null)
   const named = r !== null && r.isAnswered ? modeNamed(r.text.trim().split(/\s+/)[0] ?? '') : null
   // Only a mode the signals already point at, never a spec (that is /devloop spec's) or the mode in force.
@@ -99,11 +122,18 @@ export async function weigh($: Engine, at: Place, cfg: Config, words: string): P
   if (cfg.modes.auto === 'off') {
     return
   }
-  const loop = await loopOf($)
+  const loop = await startSession($, at)
   const now = workOf(loop)
+  const own = ownWork(loop, now)
   // Docs mode ends by itself once a code file changes: back to small fix, which only adds rails.
-  if (now.mode === 'docs' && loop.changed.some(file => !DOC_FILE.test(file))) {
+  if (now.mode === 'docs' && own.changed.some(file => !DOC_FILE.test(file))) {
     await switchTo($, at, 'small-fix', 'a file other than documentation changed', false)
+
+    return
+  }
+  // An audit ends by itself once this session changes the tree: the change is a small fix's, with its checks and review.
+  if (now.mode === 'audit' && !own.isClean) {
+    await switchTo($, at, 'small-fix', 'the audit changed a file, so it is a change now', false)
 
     return
   }
@@ -113,13 +143,14 @@ export async function weigh($: Engine, at: Place, cfg: Config, words: string): P
 
     return
   }
-  const found = await weighed($, cfg, loop, words)
+  const found = await weighed(cfg, loop, words)
   if (found.best === null) {
     return
   }
   const s = await settle($, cfg, words, found.best, loop, found.candidates)
   const work = workOf(loop)
-  if (cfg.modes.auto === 'apply' && !work.isPinned && isSafeBySelf(work.mode, s.mode)) {
+  // A switch by itself needs the person's words among its reasons: files, branches and plans are the agent's to shape.
+  if (cfg.modes.auto === 'apply' && !work.isPinned && s.isWorded && isSafeBySelf(work.mode, s.mode)) {
     await switchTo($, at, s.mode, `${s.why} (switched by itself: modes.auto is "apply")`, false)
 
     return
@@ -127,7 +158,32 @@ export async function weigh($: Engine, at: Place, cfg: Config, words: string): P
   if (work.pending?.mode === s.mode) {
     return
   }
-  await save($, at.root, before => ({ ...before, work: { ...workOf(before), pending: { mode: s.mode, why: s.why } } }))
+  await save($, at.root, before => ({ ...before, work: { ...workOf(before), pending: { mode: s.mode, why: s.why, isWorded: s.isWorded } } }))
+}
+
+/**
+ * The agent's proposal (the devloop_mode tool): kept as a suggestion for the
+ * person's next prompt, never a switch. Spec mode is /devloop spec's.
+ */
+export async function proposeMode($: Engine, at: Place, cfg: Config, name: string, reason: string): Promise<string> {
+  const mode = modeNamed(name)
+  if (mode === null) {
+    return `No mode called "${name}". The modes: ${MODE_NAMES.join(', ')}.`
+  }
+  const work = workOf(await loopOf($))
+  if (mode === 'spec' || work.mode === 'spec') {
+    return mode === 'spec' ? 'Spec mode starts when a person runs /devloop spec <name>: suggest that to them instead.' : 'A devloop spec is open: the mode is spec build until it closes.'
+  }
+  if (mode === work.mode) {
+    return `The mode is already ${MODES[mode].label.toLowerCase()}.`
+  }
+  if (MODES[mode].isRelaxing && !cfg.modes.relaxable.includes(mode)) {
+    return `${MODES[mode].label} mode removes rails, and this repository's modes.relaxable does not allow it.`
+  }
+  const why = `the agent proposed it: ${reason.trim().slice(0, 200) || 'no reason given'}`
+  await save($, at.root, before => ({ ...before, work: { ...workOf(before), pending: { mode, why, isWorded: false } } }))
+
+  return `Proposed: the person is asked at their next prompt whether to switch to ${MODES[mode].label.toLowerCase()} mode. Until they answer, work under ${MODES[work.mode].label.toLowerCase()} mode's rails; say in your report that you proposed it.`
 }
 
 /**
@@ -161,12 +217,12 @@ export async function askPending($: Engine, at: Place): Promise<string | null> {
   if (pending === null || pending.mode === work.mode) {
     return null
   }
-  if (isSafeBySelf(work.mode, pending.mode) && (await autoModes($, at.root)).includes(pending.mode)) {
+  if (pending.isWorded === true && isSafeBySelf(work.mode, pending.mode) && (await autoModes($, at.root)).includes(pending.mode)) {
     return settled($, at, pending.mode, await switchTo($, at, pending.mode, `${pending.why} (you let devloop switch to this mode by itself)`, false))
   }
   const keep = `Keep ${MODES[work.mode].label.toLowerCase()}`
   const options = isSafeBySelf(work.mode, pending.mode) ? ['Switch', keep, 'Switch by itself next time'] : ['Switch', keep]
-  const question = suggestionText(work.mode, { mode: pending.mode, why: pending.why, score: 0, isClose: false })
+  const question = suggestionText(work.mode, { mode: pending.mode, why: pending.why, score: 0, isClose: false, isWorded: pending.isWorded === true })
   const answer = await $.ui.ask(question, options).catch(() => keep)
   await record($, at.root, 'mode-suggested', `${work.mode}->${pending.mode}`, answer === 'Switch' || answer === 'Switch by itself next time' ? 'switched' : 'kept').catch(() => undefined)
   // Anything but a switch (a closed dialog, another answer) keeps the mode.
@@ -271,12 +327,19 @@ export async function modeCommand($: Engine, at: Place, cfg: Config, args: strin
   return switchTo($, at, mode, 'set by a person', true)
 }
 
-/** What the agent is told of the mode: one line, with its rails. */
-export function modeLine(work: Work): string {
+/**
+ * What the agent is told of the mode: one line, with its rails. `sizes`, on a
+ * thread's first prompt, says what the branch holds beside this session's
+ * own work, so a mode that does not fit the request is visible at once.
+ */
+export function modeLine(work: Work, sizes?: { branch: number; own: number }): string {
   const def = MODES[work.mode]
   const plan = work.plan === null || work.mode !== 'feature' ? '' : ` Plan: ${work.plan.path}, ${work.plan.done}/${work.plan.total} tasks done.`
   const phase = work.mode === 'reverse' ? ` Phase: ${work.phase === 'rebuild' ? 'rebuild' : 'investigate (product code is read-only; keep the ledger in .devloop/investigations/: each conclusion observed, inferred or unknown, with its evidence)'}.` : ''
   const pending = work.pending === null ? '' : ` A switch to ${MODES[work.pending.mode].label.toLowerCase()} mode is suggested to the person; do not switch it yourself.`
 
-  return `Mode: ${def.label} (${work.reason}). Rails: ${def.rails}.${plan}${phase}${pending}`
+  const size = sizes === undefined ? '' : `; the branch differs from its base in ${sizes.branch} files, this session has changed ${sizes.own}`
+  const fit = sizes === undefined ? '' : ' If this mode does not fit the request, say so in one line and propose the right one with the devloop_mode tool.'
+
+  return `Mode: ${def.label} (${work.reason}${size}). Rails: ${def.rails}.${plan}${phase}${pending}${fit}`
 }

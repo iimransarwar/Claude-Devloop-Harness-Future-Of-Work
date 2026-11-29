@@ -33,8 +33,8 @@ import { guardNow, handoffFor } from './cachecmd'
 import { finishEval, historyOf } from './evals'
 import { foldInbox, heartbeat, stampCall, stampPrompt, stampStop } from './portability'
 import { backstop, firstLine, groundingMode, isLook, isQuestionOfFact, NUDGE, ownWords } from './grounding'
-import { askPending, modeCommand, modeLine, notePlan, weigh, workOf } from './work'
-import { modeWriteRefusal } from './modes'
+import { askPending, modeCommand, modeLine, notePlan, noteTouched, proposeMode, weigh, workOf } from './work'
+import { modeWriteRefusal, ownWork } from './modes'
 import { checksForChange, isAtLimit, limitLines, NO_LIMIT } from './limits'
 import { countFailedRound, limitNow, notePassing, reachLimit } from './rounds'
 import { audit, auditOf, isFromPerson, keepRecord, listOf, meterCost } from './journal'
@@ -88,6 +88,7 @@ const BLOCKED = 'mcp__devloop__devloop_blocked'
 const ADD_CHECK = 'mcp__devloop__devloop_add_check'
 const HANDOFF = 'mcp__devloop__devloop_handoff'
 const QUESTION = 'mcp__devloop__devloop_question'
+const MODE_TOOL = 'mcp__devloop__devloop_mode'
 const PAPERCUT = 'mcp__devloop__devloop_papercut'
 const CLAIM = 'mcp__devloop__devloop_claim'
 const RELEASE = 'mcp__devloop__devloop_release'
@@ -184,6 +185,20 @@ export const TOOL_SPECS = [
         files: { type: 'array', items: { type: 'string' }, description: 'The relevant files, at most 15' },
       },
       required: ['objective', 'nextStep'],
+    },
+    isDeferred: true,
+  },
+  {
+    name: 'devloop_mode',
+    description:
+      'Proposes a work mode when the one devloop holds does not fit the request (for example a read-only audit labelled feature build). It never switches: the person is asked at their next prompt. Modes: small-fix, bug-fix, feature, refactor, hotfix, deps, migration, docs, spike, release, reverse, audit.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        mode: { type: 'string', description: 'The mode to propose' },
+        reason: { type: 'string', description: 'Why it fits the request better, in a sentence' },
+      },
+      required: ['mode', 'reason'],
     },
     isDeferred: true,
   },
@@ -1126,7 +1141,10 @@ export const register: Register = on => {
     const workNow = workOf(await loopOf($))
     // Reverse engineering: REA's tools, when connected, are the ones to investigate with; when not, the person can add them.
     const rea = workNow.mode === 'reverse' ? ((await $.tool.list().catch(() => [])).some(one => /^mcp__(?:plugin_)?[\w-]*rea[\w-]*__/i.test(one.name)) ? ' REA\'s tools are connected: investigate with them and cite their Evidence IDs in the ledger.' : ' REA (github.com/morluto/rea) is not connected; the person can add it with `npx rea-agents setup`, run outside this project.') : ''
+    // A thread's first prompt always says the mode and why, with the branch's size beside this session's, so a mode that does not fit shows at once.
+    const sizes = isNewThread ? { branch: loop.changed.length, own: ownWork(loop, workNow).changed.length } : undefined
     sources.push({ key: 'mode', label: 'mode', priority: 2, text: workNow.mode === 'spec' || (workNow.mode === 'small-fix' && workNow.pending === null) ? null : `${modeLine(workNow)}${rea}` })
+    sources.push({ key: 'mode-start', label: 'mode at the start', priority: 1, text: sizes === undefined || workNow.mode === 'spec' ? null : modeLine(workNow, sizes), isEphemeral: true })
     sources.push({ key: 'mode-switch', label: 'mode switched', priority: 0, text: switched, isEphemeral: true })
     sources.push({ key: 'policy', label: 'policy', priority: 1, text: policyFacts(cfg, modeInForce(at) === 'observe' ? 'observe' : 'enforce') })
     // The checks that apply to the files this change touched (DESIGN 4.16, decision 6).
@@ -1606,6 +1624,9 @@ export const register: Register = on => {
       // A plan the agent read or wrote becomes the plan in use (work modes).
       if (isOptedIn && isFile && !isReviewer && ran.deny === undefined && ran.isError !== true) {
         await notePlan($, at, cfg, path).catch(() => undefined)
+        if (EDITS.includes(tool)) {
+          await noteTouched($, at, path).catch(() => undefined)
+        }
       }
       if (isOptedIn && !isReviewer && ran.deny === undefined && ran.isError !== true && contentHits.length > 0) {
         // A note rule's hit is recorded; a ratchet's baseline falls with a file's count.
@@ -2256,6 +2277,21 @@ export const register: Register = on => {
 
     return { result: `Recorded as ${id}. Only a person closes it (/devloop questions close ${id} <answer>). It does not block: carry on with what does not depend on it.` }
   }).catch(() => ({ result: 'devloop: the question could not be recorded. Say it in your report.' }))
+
+  // The agent's proposal of a work mode: a suggestion for the person, never a switch.
+  on('tool.run', { tool: MODE_TOOL }, async ($, e) => {
+    const at = await locate($)
+    if (!at.isOptedIn) {
+      return { result: 'This repository has not opted in to devloop (no devloop.json), so it has no work mode.' }
+    }
+    const policy = await policyInForce($, at)
+    if (policy === null) {
+      return { result: 'devloop has no policy in force here, so the mode cannot be proposed. Say it in your report.' }
+    }
+    const field = (key: string): string => (typeof (e as unknown as Record<string, unknown>)[key] === 'string' ? String((e as unknown as Record<string, unknown>)[key]).trim() : '')
+
+    return { result: await proposeMode($, at, policy.cfg, field('mode'), field('reason')) }
+  }).catch(() => ({ result: 'devloop: the mode could not be proposed. Say it in your report.' }))
 
   // A friction report: recorded, grouped, never blocking (skills note 1).
   on('tool.run', { tool: PAPERCUT }, async ($, e) => {

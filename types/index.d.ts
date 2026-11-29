@@ -205,7 +205,7 @@ export type BackgroundRun = { tree: string | null; startedAt: number }
 
 /** Everything the loop knows about the change in progress, per repository. */
 /** A kind of work devloop recognises (hooks/modes.ts). */
-export type WorkMode = 'small-fix' | 'bug-fix' | 'feature' | 'spec' | 'refactor' | 'hotfix' | 'deps' | 'migration' | 'docs' | 'spike' | 'release' | 'reverse'
+export type WorkMode = 'small-fix' | 'bug-fix' | 'feature' | 'spec' | 'refactor' | 'hotfix' | 'deps' | 'migration' | 'docs' | 'spike' | 'release' | 'reverse' | 'audit'
 
 /** The kind of work under way and how it was decided: kept with the loop, started over when a change closes. */
 export type Work = {
@@ -227,7 +227,13 @@ export type Work = {
   /** Modes a person declined in this change, with the score they had: suggested again only at twice that. */
   declined: Partial<Record<WorkMode, number>>
   /** A suggestion waiting for the person's next prompt. */
-  pending: { mode: WorkMode; why: string } | null
+  pending: { mode: WorkMode; why: string; isWorded?: boolean } | null
+  /**
+   * Where this session started: the tree and the changed files then, so the
+   * modes weigh this session's own work rather than everything the branch
+   * already holds. Files the session wrote through a file tool are added.
+   */
+  start?: { session: string; tree: string | null; changed: string[]; lines: number; touched: string[] } | null
   /** Bug fix: the check that failed in this change before the fix, once one has. */
   reproduced: string | null
   /** Reverse engineer: investigating (product code read-only) or rebuilding. */
