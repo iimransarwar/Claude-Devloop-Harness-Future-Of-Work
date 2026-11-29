@@ -2392,7 +2392,10 @@ export const register: Register = on => {
     const checks = gate(loop, cfg, facts)
     const tier = tierFor(loop, cfg)
     const { passing, total } = featureCounts(loop)
-    const act = (text: string) => () => $.command.run({ command: 'devloop', args: text }).then(() => undefined)
+    // A button answers as /devloop does, called directly: `$.command.run` from devloop skips devloop's own
+    // command hook (the calling plugin's), so nothing answered. A press is the person's hand, so it runs as theirs.
+    const act = (text: string) => () => answerCommand($, { command: 'devloop', args: text, origin: { kind: 'composer' }, presentation: { isFullscreen: false, columns: 80 } } as CommandRunInput, turnId)
+      .then(answer => { if (answer.text !== undefined && answer.text !== '') $.ui.log(answer.text) }, () => undefined)
     const show = (next: PaneTab) => () => setTab($, next)
     const tabs: [PaneTab, string][] = [['gate', 'Gate'], ['tests', 'Tests'], ['review', 'Review'], ['features', 'Features'], ['findings', 'Findings'], ['activity', 'Activity'], ['metrics', 'Metrics']]
     const detail = (lines: readonly DetailLine[]) => lines.map(line => <Text color={line.color} wrap="wrap">{line.text}</Text>)
