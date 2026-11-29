@@ -5,7 +5,8 @@ import type { Config } from './config'
 import { featureCounts, tierFor } from './gate'
 import type { Check } from './gate'
 import { backgroundFor } from './rules'
-import { ago, recordOn, runningOn } from './testruns'
+import { ago, recordOn, runningOn, testStates } from './testruns'
+import type { TestState } from './testruns'
 import { MODES, hasMode, modesLabel, modesOf, workOf } from './modes'
 
 type Color = 'success' | 'error' | 'warning' | 'subtle'
@@ -125,4 +126,70 @@ export function modePhase(loop: Loop): string {
   }
 
   return modesLabel(work)
+}
+
+/** One line of a pane tab's detail: text, and its color (none: the default). */
+export type DetailLine = { text: string; color?: Color }
+
+const MARKS: Record<TestState['state'], DetailLine['color'] & string> = { pass: 'success', fail: 'error', 'could not run': 'error', running: 'warning', 'not run': 'subtle' }
+const GLYPHS: Record<TestState['state'], string> = { pass: '✓', fail: '✗', 'could not run': '!', running: '…', 'not run': '·' }
+
+/**
+ * The Tests tab: each check that applies to the change as it stands on this
+ * tree, with what a failure printed and where its whole output was kept, so
+ * a person can open the log; a check not run here names its last run.
+ */
+export function testsDetail(loop: Loop, cfg: Config, now: number): DetailLine[] {
+  if (cfg.verify.length === 0) {
+    return [{ text: 'No verify commands are set: devloop.json "verify".', color: 'subtle' }]
+  }
+  const states = testStates(loop, cfg)
+  if (states.length === 0) {
+    return [{ text: 'No check applies to the files changed.', color: 'subtle' }]
+  }
+  const lines = states.flatMap((one): DetailLine[] => {
+    const last = loop.verify.runs?.[one.run]
+    const when = one.state === 'running' && one.startedAt !== null ? ` · started ${ago(now - one.startedAt)} ago`
+      : one.durationMs !== null && one.state !== 'not run' ? ` · took ${ago(one.durationMs)}` : ''
+    const log = one.saved ?? last?.saved ?? null
+    const earlier = one.state === 'not run' && last !== undefined ? `    Last run, on an earlier tree: ${last.outcome}` : null
+
+    return [
+      { text: `${GLYPHS[one.state]} ${one.run}${one.isBackground ? ' (background)' : ''}: ${one.state}${when}`, color: MARKS[one.state] },
+      ...one.lines.split('\n').filter(line => line.trim() !== '').slice(0, 6).map(line => ({ text: `    ${line}`, color: 'subtle' as const })),
+      ...(earlier === null ? [] : [{ text: earlier, color: 'subtle' as const }]),
+      ...(log === null ? [] : [{ text: `    Log: ${log}` }]),
+    ]
+  })
+
+  return [...lines, { text: `Fix rounds since your last prompt: ${loop.verify.rounds}`, color: 'subtle' }]
+}
+
+/**
+ * The Review tab: where the review stands, its rounds against the cap, the
+ * reviewers of the round, the summary, and every open finding in full (file,
+ * line, the quoted line, the problem and the evidence), with how a person
+ * settles the ones that are theirs.
+ */
+export function reviewDetail(loop: Loop, cfg: Config, checks: readonly Check[]): DetailLine[] {
+  const part = barParts(loop, cfg, checks)?.review ?? null
+  const ended = loop.review.cycle.ended
+  const open = loop.findings.filter(one => one.status === 'open')
+  const settled = loop.findings.filter(one => one.status !== 'open')
+
+  return [
+    { text: part === null ? 'Review: not needed at this risk' : `Review: ${part.text}`, color: part?.color },
+    { text: `Round ${loop.review.round} of ${cfg.maxReviewRounds}${ended === 'cap' ? ' · rounds spent: a person reads the change' : ended === 'stalled' ? ' · stalled: a person reads the change' : ended === 'pass' ? ' · passed' : ''}`, color: 'subtle' },
+    ...loop.review.agents.map(one => ({ text: `  Reviewer ${one.name} (${one.mode})${one.answer === null ? ': working' : ': answered'}`, color: 'subtle' as const })),
+    ...(loop.review.summary ?? '').split('\n').filter(line => line.trim() !== '').map(line => ({ text: line })),
+    { text: open.length === 0 ? 'No open findings' : `${open.length} open finding${open.length === 1 ? '' : 's'}`, color: open.length === 0 ? 'success' : 'warning' },
+    ...open.flatMap((one): DetailLine[] => [
+      { text: `${one.id} ${one.severity}${one.isBlocking ? ' blocking' : ''} · ${one.file === '' ? 'the change' : `${one.file}:${one.line}`}${one.route === 'decision' ? ' · yours to decide' : ''}`, color: one.isBlocking ? 'error' : 'warning' },
+      { text: `    ${one.problem}` },
+      ...(one.quote === '' ? [] : [{ text: `    Quoted: ${one.quote}`, color: 'subtle' as const }]),
+      ...(one.evidence === '' ? [] : [{ text: `    Evidence: ${one.evidence}`, color: 'subtle' as const }]),
+    ]),
+    ...(open.some(one => one.route === 'decision') ? [{ text: 'Settle yours: /devloop findings resolve all <note>, or resolve <id> <note>', color: 'subtle' as const }] : []),
+    ...(settled.length === 0 ? [] : [{ text: `Settled: ${settled.map(one => `${one.id} ${one.status}`).join(', ')}`, color: 'subtle' as const }]),
+  ]
 }

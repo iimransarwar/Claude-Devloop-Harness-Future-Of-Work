@@ -55,7 +55,8 @@ import { librarySpellings, searchCommand } from './librarycmd'
 import { ACTIONS, commandName, failureText, registerActions } from './actions'
 import { applyChanges, effectLine, readSettings } from './settings'
 import { SET_UP_HEADLINE } from './setup'
-import { activityText, barParts } from './statusbar'
+import { activityText, barParts, reviewDetail, testsDetail } from './statusbar'
+import type { DetailLine } from './statusbar'
 import {
   SETTINGS_FOOTER, SETTINGS_LABEL, SETTINGS_OPEN, SETTINGS_PANE, absentOf, changeTests, closeSettings, installGuard, isSettings, openedWithOf, pickSetting, pythonMissing, removeGuard, saveSettings, settingsCommand, unreadableOf,
 } from './settingspane'
@@ -279,6 +280,21 @@ const TOOLS_HASH = digest(JSON.stringify(TOOL_SPECS))
  * A pane opened while serving a person's command counts as asked, so the engine draws it at any width.
  * Looked up fresh: the command may just have set the repository up. A failure here never fails the command.
  */
+/** The pane tab that holds a gate row's detail; null for a row with none. */
+function gateRowTab(label: string): PaneTab | null {
+  return label === 'Verification' || label.startsWith('Bug reproduced') ? 'tests'
+    : label === 'Independent review' ? 'review'
+      : label.startsWith('Feature') ? 'features'
+        : null
+}
+
+/** Opens the Dev loop pane on one tab: a press on the row above the prompt. A failure here does nothing. */
+function openTab($: Engine, tab: PaneTab): Promise<void> {
+  return setTab($, tab)
+    .then(() => $.ui.open({ id: PANE, title: 'Dev loop', backgroundColor: 'transparent', focus: true }))
+    .then(() => undefined, () => undefined)
+}
+
 /** Closes the Dev loop panel: the person's Close button. */
 function closePane($: Engine): void {
   void Promise.resolve().then(() => $.ui.close({ id: PANE })).catch(() => undefined)
@@ -2378,9 +2394,25 @@ export const register: Register = on => {
     const { passing, total } = featureCounts(loop)
     const act = (text: string) => () => $.command.run({ command: 'devloop', args: text }).then(() => undefined)
     const show = (next: PaneTab) => () => setTab($, next)
-    const tabs: [PaneTab, string][] = [['gate', 'Gate'], ['features', 'Features'], ['findings', 'Findings'], ['activity', 'Activity'], ['metrics', 'Metrics']]
+    const tabs: [PaneTab, string][] = [['gate', 'Gate'], ['tests', 'Tests'], ['review', 'Review'], ['features', 'Features'], ['findings', 'Findings'], ['activity', 'Activity'], ['metrics', 'Metrics']]
+    const detail = (lines: readonly DetailLine[]) => lines.map(line => <Text color={line.color} wrap="wrap">{line.text}</Text>)
     let body: RenderChildren[]
-    if (tab === 'features') {
+    if (tab === 'tests') {
+      const now = await $.clock.now().catch(() => 0)
+      body = [
+        ...detail(testsDetail(loop, cfg, now)),
+        <Box>
+          <Button key="tests-verify" label="Run checks" onPress={act('verify')} />
+        </Box>,
+      ]
+    } else if (tab === 'review') {
+      body = [
+        ...detail(reviewDetail(loop, cfg, checks)),
+        <Box>
+          <Button key="review-run" label="Review" onPress={act('review')} />
+        </Box>,
+      ]
+    } else if (tab === 'features') {
       // The claims as last kept (D2): a render reads, never writes; a lapse is marked by the next hook that reads them.
       const claims = loop.spec === null ? {} : ((await $.store.get(`claims:${heldMainRoot(root)}`).catch(() => undefined)) as Claims | undefined) ?? {}
       // The holder is the seat, this checkout's root (final round, D2 F4).
@@ -2432,11 +2464,13 @@ export const register: Register = on => {
       body = [
         tier !== 'none' && <Text bold>{isShippable(loop, cfg, facts) ? 'Gate: green' : 'Gate: not green'}</Text>,
         tier === 'none' && <Text color="subtle">{loop.isOutsideGit === true ? NOT_GIT_STATUS : 'No changes yet: nothing to gate.'}</Text>,
-        ...(tier === 'none' ? [] : checks.map(check => (
-          <Text color={check.isMet ? 'success' : 'warning'} wrap="truncate-end">
-            {check.isMet ? '[x]' : '[ ]'} {check.label}: {check.note}
-          </Text>
-        ))),
+        ...(tier === 'none' ? [] : checks.map(check => {
+          const row = <Text color={check.isMet ? 'success' : 'warning'} wrap="truncate-end">{check.isMet ? '[x]' : '[ ]'} {check.label}: {check.note}</Text>
+          const into = gateRowTab(check.label)
+
+          return into === null ? row : <Button key={`gate-${into}`} plain onPress={show(into)}>{row}</Button>
+        })),
+        tier !== 'none' && <Text color="subtle">Press a row to read its detail.</Text>,
         tier !== 'none' && <Text color="subtle">Merge: {approvers(tier, cfg)}</Text>,
         <Box>
           <Button key="verify" label="Verify" onPress={act('verify')} />
@@ -2459,7 +2493,7 @@ export const register: Register = on => {
         {errors.map(error => <Text color="error" wrap="truncate-end">devloop.json: {error}</Text>)}
         {loop.blocked !== null && <Text color="error" wrap="truncate-end">Blocked: {loop.blocked.reason}</Text>}
         {loop.evalRun !== null && <Text>Evals: {loop.evalRun.current === null ? 'between tasks' : `task ${loop.evalRun.current.id}, trial ${loop.evalRun.current.trial + 1}`}</Text>}
-        <Box>
+        <Box flexWrap="wrap">
           {tabs.map(([id, label]) => <Button key={`tab-${id}`} label={tab === id ? `[${label}]` : label} onPress={show(id)}>{tab === id ? <Text bold color="suggestion">[{label}]</Text> : <Text>{label}</Text>}</Button>)}
         </Box>
         {body}
@@ -2484,27 +2518,33 @@ export const register: Register = on => {
     if (parts === null && activity === null) {
       return next(e)
     }
-    const { Text } = $.ui.resolve(e)
+    const { Box, Button, Text } = $.ui.resolve(e)
     const dot = <Text color="subtle"> · </Text>
     const working = activity === null ? null : <Text><Text color="suggestion">{activity.icon} </Text><Text color="warning">{activity.text}</Text></Text>
     if (parts === null) {
       return <Text wrap="truncate-end"><Text bold color="suggestion">devloop</Text>{dot}{working}</Text>
     }
-    // One line of inline runs (never a flex row, which stretched and cut the parts), with a short text bar for the gate.
+    // A wrapping row whose parts never shrink (a shrinking flex row cut them), with a short text bar for the gate.
+    // Tests, review and the gate are buttons: each opens the Dev loop pane on the tab that holds its detail.
     const total = Math.max(1, parts.gate.total)
     const filled = Math.round((parts.gate.met / total) * 6)
     const bar = `${'▰'.repeat(filled)}${'▱'.repeat(6 - filled)}`
+    const into = (tab: PaneTab) => () => openTab($, tab)
+    const fixed = (child: RenderChildren) => <Box flexShrink={0}>{child}</Box>
 
     return (
-      <Text wrap="truncate-end">
-        <Text bold color="suggestion">devloop</Text>
-        {working !== null && dot}{working}
-        {dot}<Text>{parts.phase}</Text>
-        {dot}<Text color="subtle">tests </Text><Text color={parts.tests.color}>{parts.tests.text}</Text>
-        {parts.review !== null && dot}{parts.review !== null && <Text color="subtle">review </Text>}{parts.review !== null && <Text color={parts.review.color}>{parts.review.text}</Text>}
-        {dot}<Text color="subtle">gate </Text><Text color={parts.gate.met === parts.gate.total ? 'success' : 'warning'}>{bar} {parts.gate.met}/{parts.gate.total}</Text>
-        {dot}<Text color={parts.risk.color}>{parts.risk.text}{parts.risk.text === 'no changes' ? '' : ' risk'}</Text>
-      </Text>
+      <Box flexWrap="wrap">
+        {fixed(<Text bold color="suggestion">devloop</Text>)}
+        {working !== null && fixed(<Text>{dot}{working}</Text>)}
+        {fixed(<Text>{dot}{parts.phase}</Text>)}
+        {fixed(dot)}
+        {fixed(<Button key="bar-tests" plain onPress={into('tests')}><Text color="subtle">tests </Text><Text color={parts.tests.color}>{parts.tests.text}</Text></Button>)}
+        {parts.review !== null && fixed(dot)}
+        {parts.review !== null && fixed(<Button key="bar-review" plain onPress={into('review')}><Text color="subtle">review </Text><Text color={parts.review.color}>{parts.review.text}</Text></Button>)}
+        {fixed(dot)}
+        {fixed(<Button key="bar-gate" plain onPress={into('gate')}><Text color="subtle">gate </Text><Text color={parts.gate.met === parts.gate.total ? 'success' : 'warning'}>{bar} {parts.gate.met}/{parts.gate.total}</Text></Button>)}
+        {fixed(<Text>{dot}<Text color={parts.risk.color}>{parts.risk.text}{parts.risk.text === 'no changes' ? '' : ' risk'}</Text></Text>)}
+      </Box>
     )
   })
 
