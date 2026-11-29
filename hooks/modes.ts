@@ -90,6 +90,11 @@ export const MODES: Record<WorkMode, ModeDef> = {
     isRelaxing: false, floor: null, isFullTests: false, isTestLocked: false,
     reviewBrief: 'This change rebuilds behaviour studied elsewhere. Report code that looks copied from the studied source rather than written from its concepts, and behaviour the parity checks do not cover.',
   },
+  audit: {
+    label: 'Audit', summary: 'a read-only review, audit or investigation whose deliverable is a report',
+    rails: 'change no files: the findings go to the person as a report (each with its evidence: file and line, observed or inferred); subagents are briefed read-only; the mode ends by itself (back to small fix) once this session changes a file',
+    isRelaxing: false, floor: null, isFullTests: false, isTestLocked: false, reviewBrief: '',
+  },
 }
 
 export const MODE_NAMES = Object.keys(MODES) as WorkMode[]
@@ -110,9 +115,26 @@ export function modeNamed(text: string): WorkMode | null {
     feature: 'feature', 'feature-build': 'feature', build: 'feature', spec: 'spec', 'spec-build': 'spec', refactor: 'refactor',
     hotfix: 'hotfix', deps: 'deps', dependencies: 'deps', upgrade: 'deps', 'dependency-upgrade': 'deps', migration: 'migration', migrate: 'migration',
     docs: 'docs', doc: 'docs', spike: 'spike', prototype: 'spike', release: 'release', reverse: 'reverse', 're': 'reverse', 'reverse-engineer': 'reverse',
+    audit: 'audit', investigate: 'audit', investigation: 'audit', 'read-only': 'audit',
   }
 
   return aliases[t] ?? null
+}
+
+/**
+ * This session's own work: the files that changed since it started (or that
+ * it wrote through a file tool), the lines added since, and whether the tree
+ * is as the session found it. With no start on record, the whole branch.
+ */
+export function ownWork(loop: Pick<Loop, 'changed' | 'size' | 'tree'>, work: Pick<Work, 'start'>): { changed: string[]; lines: number; isClean: boolean } {
+  const start = work.start
+  if (start === undefined || start === null) {
+    return { changed: [...loop.changed], lines: loop.size.lines, isClean: loop.changed.length === 0 }
+  }
+  const changed = loop.changed.filter(file => !start.changed.includes(file) || start.touched.includes(file))
+  const isSameTree = start.tree !== null && loop.tree !== null ? start.tree === loop.tree : changed.length === 0 && loop.size.lines === start.lines
+
+  return { changed, lines: changed.length === 0 ? 0 : Math.max(0, loop.size.lines - start.lines), isClean: isSameTree && start.touched.length === 0 }
 }
 
 // ---------------------------------------------------------------- signals
@@ -122,17 +144,18 @@ export type Signals = {
   /** The person's own words in this prompt (relayed blocks removed), or '' at a stop. */
   words: string
   branch: string | null
+  /** This session's own changed files and lines, not what the branch held when it started (that sets the risk tier, not the mode). */
   changed: readonly string[]
   lines: number
+  /** Nothing in the tree changed in this session. */
+  isClean: boolean
   /** The plan in use, with its task count. */
   plan: { path: string; total: number } | null
   /** A devloop spec is being written or built. */
   isSpec: boolean
-  /** Subagents running now. */
-  agents: number
 }
 
-type Weighted = { mode: WorkMode; weight: number; why: string }
+type Weighted = { mode: WorkMode; weight: number; why: string; isWords?: boolean }
 
 /** Words that point at a mode, as whole words or phrases. */
 const WORDS: readonly { mode: WorkMode; pattern: RegExp; why: string }[] = [
@@ -146,6 +169,7 @@ const WORDS: readonly { mode: WorkMode; pattern: RegExp; why: string }[] = [
   { mode: 'docs', pattern: /\b(?:docs?|documentation|readme|document (?:the|how|this))\b/i, why: 'is about documentation' },
   { mode: 'spike', pattern: /\b(?:spike|prototype|proof of concept|poc|experiment|try (?:it )?out|quick hack|throwaway)\b/i, why: 'asks for an experiment' },
   { mode: 'release', pattern: /\b(?:cut (?:a )?(?:release|version)|release (?:notes|it|v?\d)|tag (?:a|the) (?:release|version)|changelog)\b/i, why: 'asks for a release' },
+  { mode: 'audit', pattern: /\b(?:audit(?:s|ing)?|security review|code review|review (?:the|this|my|our|how|whether)|investigat(?:e|ion|ing)|look into|assess(?:ment)?|read[- ]only)\b/i, why: 'asks for a read-only review' },
   { mode: 'reverse', pattern: /\b(?:reverse[- ]engineer(?:ing)?|how does .{1,40} work|figure out how|study (?:this|the) (?:repo|code|app)|borrow (?:the )?(?:feature|concept|idea)s?|replicate|decompil\w*)\b/i, why: 'asks to study how something works' },
 ]
 
@@ -166,14 +190,22 @@ const BRANCHES: readonly { mode: WorkMode; pattern: RegExp }[] = [
 export const DOC_FILE = /(?:\.(?:md|mdx|rst|txt|adoc)$|^docs?\/)/i
 const MANIFEST = /(?:^|\/)(?:package(?:-lock)?\.json|yarn\.lock|pnpm-lock\.yaml|bun\.lockb?|Cargo\.(?:toml|lock)|go\.(?:mod|sum)|requirements[^/]*\.txt|poetry\.lock|pyproject\.toml|Pipfile(?:\.lock)?|Gemfile(?:\.lock)?|pubspec\.(?:yaml|lock)|composer\.(?:json|lock)|.*\.gradle(?:\.kts)?|gradle\.properties|libs\.versions\.toml|Podfile(?:\.lock)?)$/
 
-/** Every weighted signal: the person's words weigh most, then a plan or spec, then the branch, then the files. */
+/**
+ * Every weighted signal: the person's words weigh most, then a plan or spec,
+ * then the branch, then this session's files. Running subagents are no
+ * signal: reviewers run as often as builders. An audit holds only while this
+ * session has changed nothing.
+ */
 export function signalsOf(input: Signals, cfg: Pick<Config, 'blastRadius' | 'modes'>): Weighted[] {
   const out: Weighted[] = []
   for (const one of WORDS) {
     const said = input.words.match(one.pattern)?.[0]
-    if (said !== undefined) {
-      out.push({ mode: one.mode, weight: 4, why: `you wrote "${said.trim()}"` })
+    if (said !== undefined && (one.mode !== 'audit' || input.isClean)) {
+      out.push({ mode: one.mode, weight: 4, why: `you wrote "${said.trim()}"`, isWords: true })
     }
+  }
+  if (input.isClean && out.some(one => one.mode === 'audit')) {
+    out.push({ mode: 'audit', weight: 1, why: 'nothing changed in this session' })
   }
   if (input.isSpec) {
     out.push({ mode: 'spec', weight: 10, why: 'a devloop spec is open' })
@@ -200,21 +232,19 @@ export function signalsOf(input: Signals, cfg: Pick<Config, 'blastRadius' | 'mod
     }
   }
   if (files.length > cfg.blastRadius.maxFiles || input.lines > cfg.blastRadius.maxLines) {
-    out.push({ mode: 'feature', weight: 2, why: `${files.length} files, ${input.lines} lines` })
-  }
-  if (input.agents >= 2) {
-    out.push({ mode: 'feature', weight: 1, why: `${input.agents} agents at work` })
+    out.push({ mode: 'feature', weight: 2, why: `${files.length} files, ${input.lines} lines in this session` })
   }
 
   return out
 }
 
 /** Each mode's score and reasons, highest first. */
-export function scoreModes(weighted: readonly Weighted[]): { mode: WorkMode; score: number; why: string[] }[] {
-  const by = new Map<WorkMode, { score: number; why: string[] }>()
+export function scoreModes(weighted: readonly Weighted[]): { mode: WorkMode; score: number; why: string[]; isWorded: boolean }[] {
+  const by = new Map<WorkMode, { score: number; why: string[]; isWorded: boolean }>()
   for (const one of weighted) {
-    const at = by.get(one.mode) ?? { score: 0, why: [] }
+    const at = by.get(one.mode) ?? { score: 0, why: [], isWorded: false }
     at.score += one.weight
+    at.isWorded = at.isWorded || one.isWords === true
     if (!at.why.includes(one.why)) {
       at.why.push(one.why)
     }
@@ -224,8 +254,8 @@ export function scoreModes(weighted: readonly Weighted[]): { mode: WorkMode; sco
   return [...by.entries()].map(([mode, one]) => ({ mode, ...one })).sort((a, b) => b.score - a.score)
 }
 
-/** A mode suggested, with its reasons, or null. */
-export type Suggestion = { mode: WorkMode; why: string; score: number; isClose: boolean }
+/** A mode suggested, with its reasons, or null. `isWorded`: the person's words are among them (only then may a switch happen by itself). */
+export type Suggestion = { mode: WorkMode; why: string; score: number; isClose: boolean; isWorded: boolean }
 
 /** The score a mode must reach, and the lead it must have over the next, to be suggested. */
 const THRESHOLD = 3
@@ -241,7 +271,7 @@ const MARGIN = 2
  */
 export function suggestMode(
   current: WorkMode,
-  scored: readonly { mode: WorkMode; score: number; why: string[] }[],
+  scored: readonly { mode: WorkMode; score: number; why: string[]; isWorded: boolean }[],
   declined: Readonly<Partial<Record<WorkMode, number>>>,
   cfg: Pick<Config, 'modes'>,
 ): Suggestion | null {
@@ -261,7 +291,7 @@ export function suggestMode(
     return null
   }
 
-  return { mode: first.mode, why: first.why.slice(0, 3).join('; '), score: first.score, isClose }
+  return { mode: first.mode, why: first.why.slice(0, 3).join('; '), score: first.score, isClose, isWorded: first.isWorded }
 }
 
 /** The question a person is asked. */
