@@ -5,7 +5,7 @@ import { DEFAULTS } from '../hooks/config'
 import type { Config, Step } from '../hooks/config'
 import { FRESH } from '../hooks/fresh'
 import type { Check } from '../hooks/gate'
-import { barParts } from '../hooks/statusbar'
+import { barParts, reviewDetail, testsDetail } from '../hooks/statusbar'
 
 import { change, devloop, start, stop, world } from './world'
 
@@ -85,4 +85,62 @@ test('the Dev loop pane uses no dimColor', async ($, on) => {
   world(on); await start($)
   const ui = await $.ui.mount({ plugin: 'devloop', surface: 'terminal', component: 'Pane', requestId: 'devloop', props: { title: 'Dev loop', isFocused: true, bodyColumns: 80, placement: 'dock', scroll: { offset: 0, bodyRows: 40 }, view: {}, id: 'devloop', plugin: 'devloop' } } as never)
   expect((await ui.findAll({ type: 'Text' })).some(t => t.props.dimColor === true)).toBe(false)
+})
+
+// ---------------------------------------------------------------- the row's buttons and the detail tabs
+
+const PANE_PROPS = { title: 'Dev loop', isFocused: true, bodyColumns: 100, placement: 'dock', scroll: { offset: 0, bodyRows: 80 }, view: {}, id: 'devloop', plugin: 'devloop' }
+
+test('pressing tests on the row opens the pane on Tests: the failing check, what it printed and where its log is', async ($, on) => {
+  const w = world(on); await start($)
+  w.exits['npm test'] = 1; w.outputs['npm test'] = 'FAIL src/a.test.ts\nexpected 1, got 2'
+  change(w, 'src/a.ts')
+  await stop($)
+  w.opened.length = 0
+  await (await $.ui.mount({ plugin: 'devloop', surface: 'terminal', component: 'AbovePrompt', props: { hasSurvey: false } } as never)).press({ key: 'bar-tests' })
+  expect(w.opened).toContain('devloop')
+  const text = JSON.stringify(await (await $.ui.mount({ plugin: 'devloop', surface: 'terminal', component: 'Pane', requestId: 'devloop', props: PANE_PROPS } as never)).findAll({ type: 'Text' }))
+  expect(text).toContain('✗ npm test: fail')
+  expect(text).toContain('expected 1, got 2')
+  expect(text).toContain('Log: ')
+  expect(text).toContain('checks/')
+})
+
+test('pressing the gate opens Gate, and its Verification row opens Tests', async ($, on) => {
+  const w = world(on); await start($)
+  w.exits['npm test'] = 1
+  change(w, 'src/a.ts')
+  await stop($)
+  await (await $.ui.mount({ plugin: 'devloop', surface: 'terminal', component: 'AbovePrompt', props: { hasSurvey: false } } as never)).press({ key: 'bar-gate' })
+  const ui = await $.ui.mount({ plugin: 'devloop', surface: 'terminal', component: 'Pane', requestId: 'devloop', props: PANE_PROPS } as never)
+  expect(JSON.stringify(await ui.findAll({ type: 'Text' }))).toContain('Press a row to read its detail.')
+  await ui.press({ key: 'gate-tests' })
+  expect(JSON.stringify(await ui.findAll({ type: 'Text' }))).toContain('✗ npm test: fail')
+})
+
+test('the Review detail lists a finding with its quote, evidence and the resolve command', () => {
+  const cfg: Config = { ...DEFAULTS, verify: [step('npm test')] }
+  const finding = { id: 'F1', reviewer: 'general', severity: 'high' as const, file: 'src/a.ts', line: 3, quote: 'return x', problem: 'x can be null', evidence: 'called with null at b.ts:9', isPreExisting: false, route: 'decision' as const, status: 'open' as const, isBlocking: true, round: 2, seen: 1, note: null }
+  const loop = { ...FRESH, changed: CHANGED, tree: 't', findings: [finding, { ...finding, id: 'F2', status: 'resolved' as const }], review: { ...FRESH.review, round: 2, status: 'fail' as const, summary: 'Review done: all 2 rounds used.', cycle: { ...FRESH.review.cycle, ended: 'cap' as const } } } as Loop
+  const text = reviewDetail(loop, cfg, []).map(line => line.text).join('\n')
+  expect(text).toContain('Round 2 of 2 · rounds spent: a person reads the change')
+  expect(text).toContain('F1 high blocking · src/a.ts:3 · yours to decide')
+  expect(text).toContain('Quoted: return x')
+  expect(text).toContain('Evidence: called with null at b.ts:9')
+  expect(text).toContain('/devloop findings resolve all <note>')
+  expect(text).toContain('Settled: F2 resolved')
+  expect(text).toContain('Review done: all 2 rounds used.')
+})
+
+test('the Tests detail names a check not run on this tree and its last run', () => {
+  const cfg: Config = { ...DEFAULTS, verify: [step('npm test')] }
+  const loop = { ...FRESH, changed: CHANGED, tree: 'now', verify: { ...PASSING, status: 'fail' as const, runs: { 'npm test': { tree: 'before', outcome: 'fail' as const, at: 1, durationMs: 1000, lines: 'boom', isOlderTree: false, saved: '/s/checks/x.log' } } } } as Loop
+  const text = testsDetail(loop, cfg, 0).map(line => line.text).join('\n')
+  expect(text).toContain('· npm test: not run')
+  expect(text).toContain('Last run, on an earlier tree: fail')
+  expect(text).toContain('Log: /s/checks/x.log')
+})
+
+test('no verify commands: the Tests detail says where to set them', () => {
+  expect(testsDetail({ ...FRESH, changed: CHANGED } as Loop, { ...DEFAULTS, verify: [] }, 0)[0]?.text).toContain('devloop.json "verify"')
 })

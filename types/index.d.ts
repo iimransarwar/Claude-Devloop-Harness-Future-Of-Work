@@ -437,7 +437,7 @@ export type Question = {
 export type Mode = 'off' | 'observe' | 'enforce'
 
 /** The pane's tabs (C2): which one shows is state, written from a tab button's handler. */
-export type PaneTab = 'gate' | 'features' | 'findings' | 'activity' | 'metrics'
+export type PaneTab = 'gate' | 'tests' | 'review' | 'features' | 'findings' | 'activity' | 'metrics'
 
 /** Whether the rules section is sent, decided once per session id (F6): it survives a plugin reload. */
 export type SectionDecision = { sessionId: string | null; isOn: boolean | null }
