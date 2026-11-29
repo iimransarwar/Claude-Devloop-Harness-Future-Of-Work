@@ -5,7 +5,7 @@
 import type { Loop, Tier } from '../types'
 import type { Config } from './config'
 import { openBlocking } from './findings'
-import { HOTFIX_LIMIT, MODES, hasRollback, releaseParts } from './modes'
+import { HOTFIX_LIMIT, MODES, hasMode, hasRollback, modesOf, releaseParts } from './modes'
 import { backgroundFor, instructionGlobs, matches, matchesAny, stepsFor, tierOf } from './rules'
 import { isTaskStateOnly } from './tasks'
 import { ago, recordOn, runningOn } from './testruns'
@@ -50,7 +50,7 @@ export function tierWithBlast(files: readonly string[], lines: number, cfg: Conf
 export const tierFor = (loop: Pick<Loop, 'changed' | 'size' | 'spec'> & Partial<Pick<Loop, 'work' | 'phase'>>, cfg: Config): Tier => {
   const tier = tierWithBlast(loop.changed, loop.size.lines, cfg, loop.spec)
   // A mode with a floor (hotfix, migration) is at least high risk once anything changed; a spec's own tier stands while it is open.
-  const floor = loop.work === undefined || (loop.phase !== undefined && loop.phase !== 'idle') ? null : MODES[loop.work.mode].floor
+  const floor = loop.work === undefined || (loop.phase !== undefined && loop.phase !== 'idle') ? null : modesOf(loop.work).some(one => MODES[one].floor === 'high') ? 'high' : null
 
   return floor === 'high' && tier !== 'none' ? 'high' : tier
 }
@@ -362,7 +362,7 @@ export function reviewRefusal(loop: Loop, cfg: Config, isReviewedHere: boolean):
   if (tier === 'low') {
     return 'This change is low risk, so it needs no review round.'
   }
-  if (loop.work?.mode === 'spike') {
+  if (hasMode(loop.work, 'spike')) {
     return 'Spike mode: an experiment gets no review; switch to the mode the real work needs (/devloop mode) when it is worth keeping.'
   }
 
@@ -571,7 +571,9 @@ export function modeRows(loop: Loop): Check[] {
   }
   const out: Check[] = []
   const passesNow = (run: string): boolean => loop.verify.passedOn[run] === loop.tree && loop.tree !== null
-  switch (work.mode) {
+  // Each mode in force adds its rows: the main one's and each side mode's.
+  for (const mode of modesOf(work)) {
+  switch (mode) {
     case 'bug-fix': {
       const run = work.reproduced
       out.push({
@@ -618,6 +620,7 @@ export function modeRows(loop: Loop): Check[] {
     }
     default:
       break
+  }
   }
 
   return out

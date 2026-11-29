@@ -9,7 +9,7 @@ import type { Evidence, Loop } from '../types'
 import type { Config } from './config'
 import { instructionGlobs, matchesAny } from './rules'
 import { hiddenOf } from './inject'
-import { copiedRuns, referenceLines } from './modes'
+import { copiedRuns, hasMode, referenceLines } from './modes'
 import { addedLines, scanCredentials } from './scan'
 import { ADDED_LINES, BASE_FILE } from './scripts'
 
@@ -127,7 +127,7 @@ export async function evidenceOf($: Engine, at: At, cfg: Config, loop: Loop, sna
   const added = addedLines(diff.out)
   const credentials = scanCredentials(added)
   // Reverse engineer mode: runs of added lines that match the studied material (the clean-room row).
-  const clean = loop.work?.mode === 'reverse' ? await copiedFrom($, at, cfg, added) : undefined
+  const clean = hasMode(loop.work, 'reverse') ? await copiedFrom($, at, cfg, added) : undefined
   const copied = clean?.runs
   // Changed instruction files are read whole: an invisible or bidirectional character anywhere in one keeps the gate shut (C1).
   const hidden: Evidence['hidden'] = []

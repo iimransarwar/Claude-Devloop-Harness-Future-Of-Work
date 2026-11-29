@@ -6,7 +6,7 @@ import { featureCounts, tierFor } from './gate'
 import type { Check } from './gate'
 import { backgroundFor } from './rules'
 import { ago, recordOn, runningOn } from './testruns'
-import { MODES, workOf } from './modes'
+import { MODES, hasMode, modesLabel, modesOf, workOf } from './modes'
 
 type Color = 'success' | 'error' | 'warning' | 'subtle'
 
@@ -57,10 +57,10 @@ export function barParts(loop: Loop, cfg: Config, checks: readonly Check[], now?
   const isPassed = loop.review.status === 'pass' || (loop.review.status === 'none' && loop.review.cycle.ended === 'pass' && loop.review.tree !== null)
   const isStale = isPassed && loop.review.tree !== loop.tree && checks.find(one => one.label === 'Independent review')?.isMet !== true
   // A feature build's review waits for its plan: never "out of date" while builders are still merging tasks.
-  const plan = loop.work?.mode === 'feature' ? loop.work.plan : null
+  const plan = hasMode(loop.work, 'feature') ? loop.work?.plan ?? null : null
   const isPlanOpen = plan !== null && plan.done < plan.total && loop.review.status !== 'running' && loop.review.status !== 'fail'
   const review: BarParts['review'] = tier === 'low' ? null
-    : loop.work?.mode === 'spike' ? { text: 'none in a spike', color: 'subtle' }
+    : hasMode(loop.work, 'spike') ? { text: 'none in a spike', color: 'subtle' }
     : isPlanOpen && plan !== null ? { text: `after the plan (${plan.done}/${plan.total})`, color: 'subtle' }
     : isFailing || loop.review.status === 'fail' ? { text: '✗ changes asked', color: 'error' }
       : isStale ? { text: 'out of date', color: 'warning' }
@@ -113,14 +113,16 @@ export function activityText(tasks: readonly string[], frame: number): { icon: s
 /** The work mode as the row names it: a feature build with its plan's progress, a reverse engineer with its phase. */
 export function modePhase(loop: Loop): string {
   const work = workOf(loop)
+  // Side modes follow the main one: "Bug fix + Refactor".
+  const sides = modesOf(work).slice(1).map(one => ` + ${MODES[one].label}`).join('')
   if (work.mode === 'feature' && work.plan !== null) {
     const name = work.plan.path.split('/').pop()?.replace(/\.md$/, '') ?? work.plan.path
 
-    return `Feature "${name}" · ${work.plan.done}/${work.plan.total} tasks`
+    return `Feature "${name}"${sides} · ${work.plan.done}/${work.plan.total} tasks`
   }
   if (work.mode === 'reverse') {
-    return `Reverse engineer · ${work.phase === 'rebuild' ? 'rebuilding' : 'investigating'}`
+    return `Reverse engineer${sides} · ${work.phase === 'rebuild' ? 'rebuilding' : 'investigating'}`
   }
 
-  return MODES[work.mode].label
+  return modesLabel(work)
 }

@@ -6,7 +6,7 @@ import type { EngineInterface } from 'claude-code'
 
 import type { Activity, CheckRecord, FeatureStatus, Loop, LoopEvent, Mode, PaneTab, Question, SectionDecision, SettingsDraft } from '../types'
 import { EMPTY_CACHE } from './cache'
-import { withRails, workOf } from './modes'
+import { hasMode, withRails, workOf } from './modes'
 import { modePhase } from './statusbar'
 import type { CacheState } from './cache'
 import { parseConfig } from './config'
@@ -1143,7 +1143,7 @@ export async function verifyNow($: Engine, at: Place, cfg: Config, profile: Prof
     const work = latest.work
     // Only once a test file is in the change: a build or lint failure from a typo reproduces nothing.
     const hasTest = snap.files.some(file => matchesAny(file, cfg.tests))
-    const reproduced = work !== undefined && work.mode === 'bug-fix' && work.reproduced === null && hasTest && !ran.isPassing && ran.infra === null && ran.failed !== null ? { work: { ...work, reproduced: ran.failed } } : {}
+    const reproduced = work !== undefined && hasMode(work, 'bug-fix') && work.reproduced === null && hasTest && !ran.isPassing && ran.infra === null && ran.failed !== null ? { work: { ...work, reproduced: ran.failed } } : {}
 
     return note(
       {

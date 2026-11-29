@@ -33,7 +33,7 @@ import { guardNow, handoffFor } from './cachecmd'
 import { finishEval, historyOf } from './evals'
 import { foldInbox, heartbeat, stampCall, stampPrompt, stampStop } from './portability'
 import { backstop, firstLine, groundingMode, isLook, isQuestionOfFact, NUDGE, ownWords } from './grounding'
-import { askPending, modeCommand, modeLine, notePlan, noteTouched, proposeMode, weigh, workOf } from './work'
+import { askPending, decideMode, hintLine, modeCommand, modeLine, notePlan, noteTouched, weigh, workOf } from './work'
 import { modeWriteRefusal, ownWork } from './modes'
 import { checksForChange, isAtLimit, limitLines, NO_LIMIT } from './limits'
 import { countFailedRound, limitNow, notePassing, reachLimit } from './rounds'
@@ -191,12 +191,13 @@ export const TOOL_SPECS = [
   {
     name: 'devloop_mode',
     description:
-      'Proposes a work mode when the one devloop holds does not fit the request (for example a read-only audit labelled feature build). It never switches: the person is asked at their next prompt. Modes: small-fix, bug-fix, feature, refactor, hotfix, deps, migration, docs, spike, release, reverse, audit.',
+      'Sets the work mode from what the person asked: you decide it, devloop\'s signals only hint. A choice that only adds rails (from small fix to another mode, or a side mode beside work under way, as in "bug fix + refactor") is made at once and the person is told; anything else (leaving a mode with rails, docs or spike, reverse engineering, a mode the person set) is asked of the person. Modes: small-fix, bug-fix, feature, refactor, hotfix, deps, migration, docs, spike, release, reverse, audit.',
     inputSchema: {
       type: 'object',
       properties: {
-        mode: { type: 'string', description: 'The mode to propose' },
-        reason: { type: 'string', description: 'Why it fits the request better, in a sentence' },
+        mode: { type: 'string', description: 'The mode the request calls for' },
+        reason: { type: 'string', description: 'Why it fits the request, in a sentence' },
+        as: { type: 'string', enum: ['main', 'side'], description: 'main replaces the main mode; side adds it beside the main one. Left out: side when work is under way in a mode other than small fix, main otherwise' },
       },
       required: ['mode', 'reason'],
     },
@@ -1148,7 +1149,8 @@ export const register: Register = on => {
     const rea = workNow.mode === 'reverse' ? ((await $.tool.list().catch(() => [])).some(one => /^mcp__(?:plugin_)?[\w-]*rea[\w-]*__/i.test(one.name)) ? ' REA\'s tools are connected: investigate with them and cite their Evidence IDs in the ledger.' : ' REA (github.com/morluto/rea) is not connected; the person can add it with `npx rea-agents setup`, run outside this project.') : ''
     // A thread's first prompt always says the mode and why, with the branch's size beside this session's, so a mode that does not fit shows at once.
     const sizes = isNewThread ? { branch: loop.changed.length, own: ownWork(loop, workNow).changed.length } : undefined
-    sources.push({ key: 'mode', label: 'mode', priority: 2, text: workNow.mode === 'spec' || (workNow.mode === 'small-fix' && workNow.pending === null) ? null : `${modeLine(workNow)}${rea}` })
+    sources.push({ key: 'mode', label: 'mode', priority: 2, text: workNow.mode === 'spec' || (workNow.mode === 'small-fix' && workNow.pending === null && (workNow.also ?? []).length === 0) ? null : `${modeLine(workNow)}${rea}` })
+    sources.push({ key: 'mode-hint', label: 'mode hint', priority: 1, text: hintLine(workNow), isEphemeral: true })
     sources.push({ key: 'mode-start', label: 'mode at the start', priority: 1, text: sizes === undefined || workNow.mode === 'spec' ? null : modeLine(workNow, sizes), isEphemeral: true })
     sources.push({ key: 'mode-switch', label: 'mode switched', priority: 0, text: switched, isEphemeral: true })
     sources.push({ key: 'policy', label: 'policy', priority: 1, text: policyFacts(cfg, modeInForce(at) === 'observe' ? 'observe' : 'enforce') })
@@ -2306,7 +2308,7 @@ export const register: Register = on => {
     }
     const field = (key: string): string => (typeof (e as unknown as Record<string, unknown>)[key] === 'string' ? String((e as unknown as Record<string, unknown>)[key]).trim() : '')
 
-    return { result: await proposeMode($, at, policy.cfg, field('mode'), field('reason')) }
+    return { result: await decideMode($, at, policy.cfg, field('mode'), field('reason'), field('as')) }
   }).catch(() => ({ result: 'devloop: the mode could not be proposed. Say it in your report.' }))
 
   // A friction report: recorded, grouped, never blocking (skills note 1).

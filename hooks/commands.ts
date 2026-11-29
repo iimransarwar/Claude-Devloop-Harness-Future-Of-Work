@@ -48,6 +48,7 @@ import { learningDoctor, maybePropose, rulesCommand } from './learner'
 import { libraryCommand, libraryDoctor, saveSpec } from './librarycmd'
 import { setup } from './setup'
 import { FEATURES, spec as specFile } from './templates'
+import { promoted } from './modes'
 
 export const HELP = `/devloop                 where the change stands and what the gate still needs
 /devloop init            set this repository up for the loop
@@ -77,7 +78,7 @@ export const HELP = `/devloop                 where the change stands and what t
 /devloop cache uninstall take it out of your user settings again (a person's call)
 /devloop cache doctor | report [--all] [--days N] [session] | status
                          cache-guard's own setup scan, cost reports and state (a person's; read-only)
-/devloop mode            the work mode and the others devloop knows; /devloop mode <name> switches
+/devloop mode            the work mode, its side modes and the others; <name> switches, add|drop <name> a side mode
 /devloop handoff         append a facts-only handoff entry (kept in the harness's state)
 /devloop handoff show [n]
                          print the last n handoff entries (1 by default)
@@ -513,6 +514,8 @@ async function done($: Engine, at: Place, cfg: Config, e: CommandRunInput): Prom
       limit: before.limit,
       // The proposer's runs are counted per session (DESIGN 4.17), not per change.
       learner: before.learner,
+      // A side mode's work carries on: it becomes the next change's main mode.
+      work: promoted(before.work),
       // A change closed with the gate open keeps its base: the next review reads this work too, so closing never skips a review.
       base: snap.files.length === 0 || tier === 'none' || isOpenGate ? before.base : snap.head,
     }, 'info', `change closed${before.spec !== null ? ` (${before.spec})` : ''}${closed.id === '' ? '' : ` as ${closed.id}`}`, now),

@@ -107,6 +107,49 @@ export function workOf(loop: Pick<Loop, 'work' | 'phase'>): Work {
 }
 
 
+/**
+ * The modes in force: the main one first, then its side modes. A spec is
+ * spec build alone (its own locks), and a mode is listed once.
+ */
+export function modesOf(work: Pick<Work, 'mode'> & Partial<Pick<Work, 'also'>> | null | undefined): WorkMode[] {
+  if (work === null || work === undefined) {
+    return []
+  }
+  if (work.mode === 'spec') {
+    return ['spec']
+  }
+
+  return [...new Set([work.mode, ...(work.also ?? []).filter(one => one !== 'spec')])]
+}
+
+/** Whether a mode is in force, as the main mode or a side one. */
+export function hasMode(work: Pick<Work, 'mode'> & Partial<Pick<Work, 'also'>> | null | undefined, mode: WorkMode): boolean {
+  return modesOf(work).includes(mode)
+}
+
+/** Modes that cannot sit beside another: a spec has its own locks, an audit changes nothing, a reverse engineer's investigation locks product code. */
+export const MAIN_ONLY: readonly WorkMode[] = ['spec', 'audit', 'reverse', 'small-fix']
+
+/** "Small fix + Docs": the main mode's label, then each side mode's. */
+export function modesLabel(work: Pick<Work, 'mode'> & Partial<Pick<Work, 'also'>>): string {
+  return modesOf(work).map(one => MODES[one].label).join(' + ')
+}
+
+/**
+ * The work a closed change leaves for the next one: its first side mode
+ * becomes the main mode (the earlier work is done), the rest stay beside it.
+ * Null when there were none: the next change starts as a small fix.
+ */
+export function promoted(work: Work | undefined): Work | undefined {
+  const also = work?.also ?? []
+  const [first, ...rest] = also
+  if (work === undefined || first === undefined) {
+    return undefined
+  }
+
+  return { ...workOf({ phase: 'idle' }), mode: first, also: rest, reason: 'the side mode of the change before', isStudyAllowed: false }
+}
+
 /** A mode as a person may type it: its name or a few spellings. */
 export function modeNamed(text: string): WorkMode | null {
   const t = text.trim().toLowerCase().replace(/[\s_]+/g, '-')
@@ -396,7 +439,7 @@ export function isPlanCheckDue(check: { from: string | null }, plan: Pick<PlanRe
 // ---------------------------------------------------------------- the rails, as policy
 
 /** The parts of a work state the rails read. */
-export type WorkFacts = { mode: WorkMode; plan: Pick<PlanRead, 'tasks' | 'settings'> | null }
+export type WorkFacts = { mode: WorkMode; also?: WorkMode[]; plan: Pick<PlanRead, 'tasks' | 'settings'> | null }
 
 /**
  * The policy in force with a mode's rails added: only ever tighter. Every
@@ -408,13 +451,14 @@ export function withRails(cfg: Config, work: WorkFacts | null | undefined): Conf
   if (work === null || work === undefined) {
     return cfg
   }
-  const def = MODES[work.mode]
+  // Every mode in force adds its rails, the main one's and each side mode's.
+  const modes = modesOf(work)
   let out = cfg
-  if (def.isFullTests && cfg.testing.scope !== 'full') {
+  if (modes.some(one => MODES[one].isFullTests) && cfg.testing.scope !== 'full') {
     out = { ...out, testing: { ...out.testing, scope: 'full' } }
   }
   const settings = work.plan?.settings ?? null
-  if (settings !== null && work.plan !== null && work.mode === 'feature') {
+  if (settings !== null && work.plan !== null && modes.includes('feature')) {
     const plan = work.plan
     const added = settings.verify.filter(one => isPlanCheckDue(one, plan) && !out.verify.some(step => step.run === one.run))
     if (added.length > 0) {

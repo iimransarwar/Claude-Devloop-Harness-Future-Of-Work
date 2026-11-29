@@ -158,7 +158,7 @@ Just ask the agent for what you want. devloop works in the background.
 | `/devloop spec <name>` | Start a spec for bigger work. |
 | `/devloop approve` | Approve the spec. Its checks lock. |
 | `/devloop review` | Ask for an independent review now. |
-| `/devloop mode` | See the work mode and why; `/devloop mode <name>` switches it. |
+| `/devloop mode` | See the work mode and why; `/devloop mode <name>` switches it; `add` / `drop <name>` for a side mode. |
 | `/devloop done` | Close the change after you have read it. |
 | `/devloop continue` | Let the agent keep going after the loop limit stopped it. |
 | `/devloop learn` | See the rules devloop has proposed from repeated failures. |
@@ -245,18 +245,27 @@ kind of work needs. The mode shows in the bar above the prompt and in
 | Reverse engineer | Understand how something works, then build your own version from the concepts. | First investigate: product code is read-only and findings go in a ledger. You approve the rebuild (`/devloop mode rebuild`), which needs parity checks. Code copied from the studied source shows as a gate row. |
 | Audit | A read-only review, audit or investigation whose result is a report. | The agent changes no files and reports each finding with its evidence. Ends by itself, back to small fix, once the session changes a file. |
 
-**How the mode changes.** devloop reads your words, the branch name, a plan
-in use and the files this session changed, not what the branch already held
-when the session began. It switches by itself when your words point at a mode
-that only adds checks. Otherwise it asks you (Switch / Keep) as soon as it
-notices, either at the end of the agent's turn or at your next prompt. The
-agent can propose a mode with the `devloop_mode` tool, but only you switch.
-A mode you set with `/devloop mode <name>` stays until you change it.
-Docs and Spike remove checks, so devloop always asks before either, offers
-only the ones `modes.relaxable` lists, and never offers Docs once the session
-has changed a code file.
-Set `modes.auto` to `"suggest"` to be asked about every switch, or `"off"`
-to switch only by hand.
+**Main and side modes.** A change has one main mode and can have side
+modes, such as "Small fix + Docs" or "Bug fix + Refactor". The checks of
+every mode in force apply, and the strictest wins: a refactor beside a bug
+fix still locks the tests. A side mode never removes a check. When you close
+the change with `/devloop done`, the first side mode becomes the next
+change's main mode.
+
+**How the mode changes.** The agent decides, from what you asked. devloop's
+own signals (your words, the branch name, a plan in use, and the files this
+session changed) only give the agent a hint. Keywords alone never switch the
+mode, because naming a mode is not asking for one. When the agent's choice
+only adds checks, it takes effect at once and you see a notice. That covers
+moving off small fix, and adding a side mode while work is under way. Any
+other choice asks you (Switch, or Add alongside, or Keep) at the end of the
+agent's turn: leaving a mode that has its own checks, picking Docs or Spike,
+reverse engineering, or changing a mode you set yourself.
+`/devloop mode <name>` sets the main mode, and
+`/devloop mode add <name>` and `/devloop mode drop <name>` add and remove a
+side mode. Docs and an audit end by themselves when the session changes a
+file they don't cover. Set `modes.auto` to `"suggest"` to be asked about
+every choice the agent makes, or to `"off"` to change modes only by hand.
 
 ## A policy in a few lines
 

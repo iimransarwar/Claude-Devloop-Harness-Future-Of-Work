@@ -17,6 +17,7 @@ import { isAtLimit, isCoveredPass } from './limits'
 import { classify, distill, infraAdvice } from './output'
 import { countFailedRound, reachLimit } from './rounds'
 import { backgroundFor, matchesAny } from './rules'
+import { hasMode } from './modes'
 import { checkArgv, coveredKeys, credentialNames, keepOutput, loopOf, note, record as recordEvent, save, snapshot } from './state'
 import type { Engine, Place } from './state'
 import { ago } from './testruns'
@@ -288,7 +289,7 @@ async function finish($: Engine, at: Place, cfg: Config, run: string, one: Live,
     const work = before.work
     // Only once a test file is in the change: a failure before any test was written reproduces nothing.
     const hasTest = before.changed.some(file => matchesAny(file, cfg.tests))
-    const reproduced = work !== undefined && work.mode === 'bug-fix' && work.reproduced === null && hasTest && isHere && outcome === 'fail' ? { work: { ...work, reproduced: run } } : {}
+    const reproduced = work !== undefined && hasMode(work, 'bug-fix') && work.reproduced === null && hasTest && isHere && outcome === 'fail' ? { work: { ...work, reproduced: run } } : {}
 
     return note({ ...before, ...reproduced, verify, background: Object.fromEntries(Object.entries(before.background).filter(([command]) => command !== run)) }, 'verify', told(run, record), now)
   })
