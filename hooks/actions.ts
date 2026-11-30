@@ -13,6 +13,7 @@ export const ACTIONS: readonly Action[] = [
   { name: 'allow', description: 'Exempt paths or one exact command from the guards for one turn', argumentHint: '<glob> | --command <exact command>' },
   { name: 'approve', description: "Approve the spec as written and unlock the build (a person's call)" },
   { name: 'audit', description: 'The last events of the audit trail', argumentHint: '[n]' },
+  { name: 'base', description: "What the change is measured from; move it to a commit this branch holds (a person's call)", argumentHint: '[<commit> | reset]' },
   { name: 'budget', description: 'Set a cost cap for this session (an estimate)', argumentHint: '<usd>' },
   { name: 'cache', description: "Install, remove or inspect cache-guard, the prompt-cache tool", argumentHint: 'install [flags] | uninstall | doctor | report | status', isPolicyFree: true },
   { name: 'checklists', description: "The checklists in force, with each item's shadow results", argumentHint: 'adjudicate <list>/<item> <correct|wrong> | promote|demote <list>/<item>' },

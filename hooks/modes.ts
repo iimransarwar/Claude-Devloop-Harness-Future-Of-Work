@@ -362,24 +362,81 @@ export type PlanSettings = {
   base: string | null
 }
 
-export type PlanRead = { total: number; done: number; tasks: { title: string; isDone: boolean }[]; settings: PlanSettings | null }
+/**
+ * One plan task: its title, whether its boxes are ticked, the subject of the
+ * commit its steps make (null when none is written), and whether a commit
+ * with that subject is on the branch.
+ */
+export type PlanTask = { title: string; isDone: boolean; commit?: string | null; isCommitted?: boolean }
+
+export type PlanRead = { total: number; done: number; tasks: PlanTask[]; settings: PlanSettings | null }
+
+/** A task is done when its boxes are ticked or its commit is on the branch. */
+export const isTaskDone = (task: PlanTask): boolean => task.isDone || task.isCommitted === true
+
+/**
+ * The subject of the last commit a task's steps make: the first line of a
+ * `git commit -m "..."` (or '...', `-am`, `--message`), or of the heredoc a `-m "$(cat <<'EOF'`
+ * opens. Null when the task writes no commit.
+ */
+export function commitOf(body: readonly string[]): string | null {
+  let found: string | null = null
+  for (let at = 0; at < body.length; at += 1) {
+    const line = body[at] ?? ''
+    const m = line.match(/\bgit\s+commit\b.*?\s(?:-[a-zA-Z]*m\s+|--message[=\s]+)(["'])(.*)$/)
+    if (m === null) {
+      continue
+    }
+    const rest = m[2] ?? ''
+    if (/^\$\(cat\s+<</.test(rest)) {
+      const next = body.slice(at + 1).find(one => one.trim() !== '')
+      found = next === undefined ? found : next.trim()
+      continue
+    }
+    const end = rest.indexOf(m[1] ?? '"')
+    const subject = (end === -1 ? rest : rest.slice(0, end)).trim()
+    found = subject === '' ? found : subject
+  }
+
+  return found
+}
+
+/** A plan's progress as a person reads it: done of total, and how many count by their commit alone. */
+export function planProgress(plan: { done: number; total: number; tasks: readonly PlanTask[] }): string {
+  const byCommit = plan.tasks.filter(one => !one.isDone && one.isCommitted === true).length
+
+  return `${plan.done}/${plan.total} tasks done${byCommit > 0 ? ` (${byCommit} by their commit on the branch, boxes not ticked)` : ''}`
+}
+
+/**
+ * The plan with each task marked committed by the branch's commit subjects,
+ * and its done count. A task once committed stays so: a base that moves past
+ * its commit (a change closed, `/devloop base`) does not unbuild it.
+ */
+export function withCommits<T extends { tasks: PlanTask[]; done: number }>(plan: T, subjects: ReadonlySet<string>): T {
+  const tasks = plan.tasks.map(one => ({ ...one, isCommitted: one.isCommitted === true || (one.commit !== undefined && one.commit !== null && subjects.has(one.commit)) }))
+
+  return { ...plan, tasks, done: tasks.filter(isTaskDone).length }
+}
 
 /**
  * A plan's tasks and progress: its `- [ ]` / `- [x]` lines, or, with none,
  * its `### Task N` headings (each done once its section holds a checked box
- * and no unchecked one). Fewer than two tasks is not a plan.
+ * and no unchecked one, and each with the subject of the commit its steps
+ * make, so a commit on the branch can mark it built: `withCommits`). Fewer
+ * than two tasks is not a plan.
  */
 export function readPlan(text: string): PlanRead | null {
   const lines = text.split('\n')
   const headings = lines.map((line, at) => ({ line, at })).filter(one => /^#{2,4}\s+Task\s+\d+/i.test(one.line))
-  let tasks: { title: string; isDone: boolean }[]
+  let tasks: PlanTask[]
   if (headings.length >= 2) {
     tasks = headings.map((one, n) => {
       const end = headings[n + 1]?.at ?? lines.length
       const body = lines.slice(one.at + 1, end)
       const open = body.some(line => /^\s*[-*]\s+\[ \]/.test(line))
       const ticked = body.some(line => /^\s*[-*]\s+\[[xX]\]/.test(line))
-      return { title: one.line.replace(/^#+\s*/, '').trim(), isDone: ticked && !open }
+      return { title: one.line.replace(/^#+\s*/, '').trim(), isDone: ticked && !open, commit: commitOf(body) }
     })
   } else {
     tasks = lines.filter(line => /^\s*[-*]\s+\[[ xX]\]/.test(line)).map(line => ({ title: line.replace(/^\s*[-*]\s+\[[ xX]\]\s*/, '').trim(), isDone: /\[[xX]\]/.test(line) }))
@@ -439,7 +496,7 @@ export function isPlanCheckDue(check: { from: string | null }, plan: Pick<PlanRe
   const wanted = check.from.trim().toLowerCase()
   const task = plan.tasks.find(one => one.title.toLowerCase().startsWith(wanted) || one.title.toLowerCase().includes(`${wanted}:`) || one.title.toLowerCase() === wanted)
 
-  return task?.isDone === true
+  return task !== undefined && isTaskDone(task)
 }
 
 // ---------------------------------------------------------------- the rails, as policy

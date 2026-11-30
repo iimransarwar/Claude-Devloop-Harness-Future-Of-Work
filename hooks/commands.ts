@@ -18,7 +18,7 @@ import type { InstructionFile, LintItem } from './lint'
 import { isCredentialName, isSecretPlace, judgeWrite, liftClause, lintCheck, place, RULES, whereOf } from './rules'
 import { findingsReport, resolveFinding, startReview } from './review'
 import { actorOf, audit, confirm, inputsOf, isFromPerson, keepRecord } from './journal'
-import { modeCommand } from './work'
+import { modeCommand, workOf } from './work'
 import { costStep, EMPTY_COSTS } from './ledger'
 import type { Costs } from './ledger'
 import {
@@ -40,7 +40,7 @@ import {
 } from './state'
 import type { InForce, RefusedCheck } from './state'
 import type { Engine, Place, Snapshot } from './state'
-import { FORMATTERS, INSTRUCTION_FILES, readInstructionFiles } from './scripts'
+import { CHECK_BASE, FORMATTERS, INSTRUCTION_FILES, readInstructionFiles } from './scripts'
 import { RESIDUAL_RISKS } from './residual'
 import { isAtLimit, limitDoctor, limitOn, unscopedFull } from './limits'
 import { continueCommand } from './rounds'
@@ -64,6 +64,10 @@ export const HELP = `/devloop                 where the change stands and what t
                          (or: /devloop findings resolve all <note>, every finding waiting on you at once)
                          settle a finding that awaits a person's decision (a person's call)
 /devloop done            close the change and reset the loop
+/devloop base [<commit> | reset]
+                         what the change is measured from; <commit> measures it from a commit this branch
+                         holds (a long-lived branch, a feature started from its plan), reset from where it
+                         left the default branch (a person's call)
 /devloop allow <glob>    exempt paths from the guards for one turn (this one, if the agent is working)
 /devloop allow --command <exact command>
                          let one exact shell command past the guards for one turn
@@ -602,6 +606,68 @@ export async function keepGate($: Engine, at: Place, cfg: Config, why: 'gate-com
   await keepRecord($, at.root, 'gate@1', `gates:${at.root}`, {
     schema: 'gate@1', at: now, why, tier, isGreen, rows: rows.slice(0, 60).map(row => ({ label: row.label.slice(0, 120), isMet: row.isMet, note: row.note.slice(0, 600) })), inputs: await inputsOf($, cfg, tree),
   }, 100)
+}
+
+/** A commit as a person reads it: its first ten characters. */
+const shortSha = (sha: string): string => sha.slice(0, 10)
+
+/**
+ * /devloop base: what the change is measured from, the blast radius, the
+ * risk, the review's diff and the gate. `<commit>` measures it from a commit
+ * the branch holds, and `reset` from where the branch left the default
+ * branch. Moving it leaves earlier commits out of this change's review and
+ * gate, so it is a person's call, confirmed, and audited.
+ */
+async function baseCommand($: Engine, at: Place, cfg: Config, arg: string, e: CommandRunInput): Promise<Answer> {
+  const words = arg.trim().split(/\s+/).filter(one => one !== '')
+  const loop = await loopOf($)
+  const snap = await snapshot($, at, cfg)
+  const named = workOf(loop).plan?.settings?.base ?? null
+  if (words.length === 0) {
+    const where = snap.base === null ? 'nothing: no base was found, so every file counts'
+      : `${shortSha(snap.base)}${loop.base !== null && snap.base === loop.base ? ' (set by a person, or where the last closed change ended)' : ` (where ${snap.branch ?? 'HEAD'} left ${cfg.defaultBranch})`}`
+    const isNamedOther = named !== null && (snap.base === null || !snap.base.startsWith(named.toLowerCase()))
+
+    return {
+      text: [
+        `The change is measured from ${where}: ${snap.size.files} files, ${snap.size.lines} lines.`,
+        isNamedOther ? `The plan names base ${named}: /devloop base ${named} measures the change from there.` : '',
+        'A person moves it with /devloop base <commit> (a commit this branch holds), or /devloop base reset.',
+      ].filter(one => one !== '').join('\n'),
+    }
+  }
+  if (!isFromPerson(e)) {
+    return { text: 'The base is a person\'s to move: tell them which commit and why, and they type /devloop base <commit>.' }
+  }
+  if (words[0] === 'reset') {
+    await save($, at.root, before => ({ ...before, base: null }))
+    await audit($, at.root, 'base-set', actorOf(e), 'reset', loop.tree, `was ${loop.base ?? 'none'}`)
+    const after = await snapshot($, at, cfg)
+    await save($, at.root, before => withSnapshot(before, after, cfg))
+
+    return { text: `The change is measured from where ${after.branch ?? 'HEAD'} left ${cfg.defaultBranch} again${after.base === null ? '' : ` (${shortSha(after.base)})`}: ${after.size.files} files, ${after.size.lines} lines.` }
+  }
+  const ran = await git($, at, CHECK_BASE, [words[0] ?? ''])
+  const full = (ran?.out ?? '').split('\n')[0]?.trim() ?? ''
+  if (ran === null || ran.code !== 0 || !/^[0-9a-f]{40,64}$/i.test(full)) {
+    return { text: `${words[0] ?? ''} is not a commit this branch holds, so the change cannot be measured from it.` }
+  }
+  if (!(await confirm($, `Measure the change from ${shortSha(full)}? Commits before it leave this change's review and gate.`, 'Measure from there', 'Keep the base'))) {
+    return { text: 'The base stays where it was.' }
+  }
+  const was = loop.base
+  await save($, at.root, before => ({ ...before, base: full }))
+  const after = await snapshot($, at, cfg)
+  if (after.base !== full) {
+    // The snapshot measures from the later of the two: a commit older than where the branch left the default branch changes nothing.
+    await save($, at.root, before => ({ ...before, base: was }))
+
+    return { text: `${shortSha(full)} is older than where ${after.branch ?? 'HEAD'} left ${cfg.defaultBranch}${after.base === null ? '' : ` (${shortSha(after.base)})`}, which the change is already measured from.` }
+  }
+  await save($, at.root, before => withSnapshot(before, after, cfg))
+  await audit($, at.root, 'base-set', actorOf(e), full, after.tree, `was ${was ?? 'none'}`)
+
+  return { text: `The change is now measured from ${shortSha(full)}: ${after.size.files} files, ${after.size.lines} lines. Commits before it are left out of this change's review and gate. /devloop base reset undoes it.` }
 }
 
 /** /devloop findings, and `resolve <id> <note>`, which is a person's key. */
@@ -1196,6 +1262,8 @@ export async function command($: Engine, e: CommandRunInput, turnId: string | nu
       return { text: arg.trim() !== '' && !isFromPerson(e) ? 'The mode is a person\'s to switch: suggest it to them, and they type /devloop mode <name>.' : await modeCommand($, at, cfg, arg) }
     case 'done':
       return done($, at, cfg, e)
+    case 'base':
+      return baseCommand($, at, cfg, arg, e)
     case 'allow':
       return allow($, at, e.args.trim().replace(/^allow\b/, ''), e, turnId)
     case 'budget': {

@@ -656,7 +656,7 @@ const bases = new Map<string, string | null>()
 const baseKey = (root: string, branch: string, closed: string | null): string => `${root}\n${branch}\n${closed ?? ''}`
 
 /** The base the snapshot would find, without taking one: the last snapshot's, or the script's answer. */
-async function baseFor($: Engine, at: Place, branch: string): Promise<string | null> {
+export async function baseFor($: Engine, at: Place, branch: string): Promise<string | null> {
   const { base: closed } = await loopOf($)
   const key = baseKey(at.root, branch, closed)
   const known = bases.get(key)

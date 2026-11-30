@@ -25,7 +25,8 @@ export type BarParts = {
  * time. The tests part reads as the gate's Verification row does: a
  * foreground failure first, then a background check running, failing or
  * unable to run on this tree; after an edit nothing on record speaks for
- * the tree, so it reads "not run since the last change".
+ * the tree, so it reads "not run since the last change", with how long ago
+ * the last pass was when `now` is known.
  */
 export function barParts(loop: Loop, cfg: Config, checks: readonly Check[], now?: number): BarParts | null {
   const tier = tierFor(loop, cfg)
@@ -44,7 +45,7 @@ export function barParts(loop: Loop, cfg: Config, checks: readonly Check[], now?
   const outcomes = background.map(run => recordOn(loop, run)?.outcome)
   const since = now === undefined || running.length === 0 ? null : ago(now - Math.min(...running.map(one => one.startedAt)))
   const tests: BarParts['tests'] = cfg.verify.length === 0 ? { text: 'not set', color: 'subtle' }
-    : isMoved ? { text: 'not run since the last change', color: 'warning' }
+    : isMoved ? { text: `not run since the last change${now === undefined || loop.verify.at <= 0 ? '' : ` (passed ${ago(now - loop.verify.at)} ago)`}`, color: 'warning' }
     : status === 'fail' ? { text: '✗ failing', color: 'error' }
       : status === 'error' ? { text: '! error', color: 'error' }
         : running.length > 0 ? { text: since === null ? 'running…' : `running ${since}…`, color: 'warning' }
@@ -62,7 +63,7 @@ export function barParts(loop: Loop, cfg: Config, checks: readonly Check[], now?
   const isPlanOpen = plan !== null && plan.done < plan.total && loop.review.status !== 'running' && loop.review.status !== 'fail'
   const review: BarParts['review'] = tier === 'low' ? null
     : hasMode(loop.work, 'spike') ? { text: 'none in a spike', color: 'subtle' }
-    : isPlanOpen && plan !== null ? { text: `after the plan (${plan.done}/${plan.total})`, color: 'subtle' }
+    : isPlanOpen && plan !== null ? { text: `at the end of the plan (${plan.done}/${plan.total} tasks)`, color: 'subtle' }
     : isFailing || loop.review.status === 'fail' ? { text: '✗ changes asked', color: 'error' }
       : isStale ? { text: 'out of date', color: 'warning' }
         : loop.review.status === 'pass' ? { text: '✓ passed', color: 'success' }

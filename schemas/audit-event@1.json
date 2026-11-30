@@ -57,7 +57,8 @@
         "library-save-stopped",
         "library-path-set",
         "library-removed",
-        "settings-changed"
+        "settings-changed",
+        "base-set"
       ]
     },
     "actor": {

@@ -33,7 +33,7 @@ import { guardNow, handoffFor } from './cachecmd'
 import { finishEval, historyOf } from './evals'
 import { foldInbox, heartbeat, stampCall, stampPrompt, stampStop } from './portability'
 import { backstop, firstLine, groundingMode, isLook, isQuestionOfFact, NUDGE, ownWords } from './grounding'
-import { askPending, decideMode, hintLine, modeCommand, modeLine, notePlan, noteTouched, weigh, workOf } from './work'
+import { askPending, decideMode, hintLine, modeCommand, modeLine, notePlan, notePlanCommits, noteTouched, weigh, workOf } from './work'
 import { modeWriteRefusal, ownWork } from './modes'
 import { checksForChange, isAtLimit, limitLines, NO_LIMIT } from './limits'
 import { countFailedRound, limitNow, notePassing, reachLimit } from './rounds'
@@ -1111,6 +1111,7 @@ export const register: Register = on => {
     const loop = await save($, at.root, before => ({ ...before, verify: { ...before.verify, rounds: 0, blockedTree: null }, blocked: null, refusals: { rule: '', count: 0 } }))
     // Work modes: the person's own words weigh the modes, and a suggestion waiting is asked now, while the person is here.
     await weigh($, at, cfg, ownWords(e.text)).catch(() => undefined)
+    await notePlanCommits($, at, cfg).catch(() => undefined)
     const askedNow = await askPending($, at).catch(() => null)
     // A switch approved at the last stop is said with this prompt, as one approved now is.
     const switched = askedNow ?? live.modeSwitchSaid
@@ -2077,6 +2078,8 @@ export const register: Register = on => {
     if (snap.tree !== lastStopTree) {
       await weigh($, at, first.cfg, '', before => withSnapshot(before, snap, first.cfg)).catch(() => undefined)
     }
+    // A plan's progress counts the tasks whose commits reached the branch (a commit can land with the tree unchanged).
+    await notePlanCommits($, at, first.cfg, snap.base).catch(() => undefined)
     // A proposal waiting for the person (the agent's, through devloop_mode) is asked as its turn ends, changed tree or not.
     if (e.stop_hook_active !== true) {
       const said = await askPending($, at).catch(() => null)

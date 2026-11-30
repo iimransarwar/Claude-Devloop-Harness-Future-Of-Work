@@ -221,7 +221,8 @@ export type Work = {
     hash: string
     done: number
     total: number
-    tasks: { title: string; isDone: boolean }[]
+    /** `commit`: the subject the task's commit step writes; `isCommitted`: a commit with it is on the branch (the task counts as done). */
+    tasks: { title: string; isDone: boolean; commit?: string | null; isCommitted?: boolean }[]
     settings: { verify: { run: string; from: string | null }[]; high: string[]; maxReviewRounds: number | null; base: string | null } | null
   } | null
   /** Modes a person declined in this change, with the score they had: suggested again only at twice that. */

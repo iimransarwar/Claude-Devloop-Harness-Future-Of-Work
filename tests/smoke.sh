@@ -40,6 +40,8 @@ extract EVAL_APPLY "$work/eval-apply.sh" 'git apply' hooks/evals.ts
 extract EVAL_REMOVE "$work/eval-remove.sh" 'rm -rf' hooks/evals.ts
 extract CARRY_DIFF "$work/carry-diff.sh" 'diff --raw --no-renames'
 extract MAIN_ROOT "$work/main-root.sh" 'git-common-dir'
+extract PLAN_COMMITS "$work/plan-commits.sh" 'no-merges'
+extract CHECK_BASE "$work/check-base.sh" 'is-ancestor'
 
 failures=0
 pass() { echo "ok   $1"; }
@@ -982,6 +984,24 @@ EOF
   unset CLAUDE_PLUGIN_DATA
   cd "$here" || exit 1
 fi
+
+# 37. PLAN_COMMITS: the subjects of the branch's own commits since the base, merges left out; with no base, HEAD's history.
+#     CHECK_BASE: a commit HEAD descends from, named in full; anything else is no.
+plan=$work/plan-repo
+mkdir -p "$plan" && cd "$plan" && git init -q -b main && git config user.email t@t && git config user.name t
+echo a >a && git add a && git commit -qm 'base commit'
+forked=$(git rev-parse HEAD)
+git switch -qc topic
+echo b >b && git add b && git commit -qm 'feat: journal model'
+git switch -qc side && echo c >c && git add c && git commit -qm 'feat: side work' && git switch -q topic
+git merge -q --no-ff side -m 'merge side'
+expect "37a: PLAN_COMMITS names the branch's commit subjects since the base, merges left out" "$(bash -c "$(cat "$work/plan-commits.sh")" devloop "$forked" | sort | tr '\n' '|')" 'feat: journal model|feat: side work|'
+expect "37b: with no base it reads HEAD's history" "$(bash -c "$(cat "$work/plan-commits.sh")" devloop '' | grep -c 'base commit')" '1'
+expect "37c: CHECK_BASE names a commit HEAD holds in full" "$(bash -c "$(cat "$work/check-base.sh")" devloop "${forked:0:8}")" "$forked"
+git switch -q main && echo d >d && git add d && git commit -qm 'main only' && other=$(git rev-parse HEAD) && git switch -q topic
+expect "37d: CHECK_BASE refuses a commit HEAD does not descend from" "$(bash -c "$(cat "$work/check-base.sh")" devloop "$other")" 'no'
+expect "37e: CHECK_BASE refuses a name that is not a commit" "$(bash -c "$(cat "$work/check-base.sh")" devloop 'not-a-ref')" 'no'
+cd "$here"
 
 # 36. cache-guard (DESIGN 4.14): the vendored files are the upstream commit's,
 #     byte for byte, as cache-guard/VENDORED.json records them; its licence is

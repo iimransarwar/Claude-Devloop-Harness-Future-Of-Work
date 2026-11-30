@@ -5326,7 +5326,7 @@ function pushSends(committable, sent, seen = { hidden: [], differs: [], differCo
 }
 
 // hooks/records.ts
-var HARNESS_VERSION = "0.10.2";
+var HARNESS_VERSION = "0.11.0";
 var str = (maxLength = 300) => ({ type: "string", maxLength });
 var text = (maxLength = 300) => ({ type: "string", maxLength });
 var nullableText = (maxLength = 300) => ({ type: ["string", "null"], maxLength });
@@ -5393,7 +5393,8 @@ var AUDIT_ACTIONS = [
   "library-save-stopped",
   "library-path-set",
   "library-removed",
-  "settings-changed"
+  "settings-changed",
+  "base-set"
 ];
 var withTag = (id, title, properties, required = Object.keys(properties)) => ({
   $schema: "https://json-schema.org/draft/2020-12/schema",
