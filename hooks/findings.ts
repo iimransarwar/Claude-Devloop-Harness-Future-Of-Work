@@ -661,6 +661,24 @@ export function restatePrompt(previous: string, why = 'it had no `VERDICT:` line
   ].join('\n\n')
 }
 
+/**
+ * The review summary as it is passed on now: as written while the tree is
+ * the one the review covered; once the change has moved, it says which tree
+ * it covers, so nobody takes it for a review of the tree now. Null with none.
+ */
+export function summaryNow(loop: { tree: string | null; review: { tree: string | null; cycle: { summary: string | null } } }): string | null {
+  const said = loop.review.cycle.summary
+  if (said === null) {
+    return null
+  }
+  const covered = loop.review.tree
+  if (covered === null || loop.tree === null || covered === loop.tree) {
+    return said
+  }
+
+  return `${said}\nThis covers an earlier tree (${covered.slice(0, 8)}); the change has moved since, so the review is out of date for the tree now.`
+}
+
 /** The one summary a person reads when a review cycle ends (spec §5, rule 11). */
 export function cycleSummary(input: { ended: 'pass' | 'cap' | 'stalled'; round: number; cap: number; discarded: number; from: number; findings: readonly Finding[]; tests: readonly string[] }): string {
   const ofCycle = input.findings.filter(one => Number(one.id.replace(/\D/g, '')) >= input.from)
