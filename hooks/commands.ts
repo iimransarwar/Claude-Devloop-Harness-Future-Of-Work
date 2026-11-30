@@ -42,6 +42,7 @@ import type { InForce, RefusedCheck } from './state'
 import type { Engine, Place, Snapshot } from './state'
 import { CHECK_BASE, FORMATTERS, INSTRUCTION_FILES, readInstructionFiles } from './scripts'
 import { RESIDUAL_RISKS } from './residual'
+import { modePhase } from './statusbar'
 import { isAtLimit, limitDoctor, limitOn, unscopedFull } from './limits'
 import { continueCommand } from './rounds'
 import { learningDoctor, maybePropose, rulesCommand } from './learner'
@@ -921,6 +922,7 @@ export async function briefFacts($: Engine, at: Place, loop: Loop): Promise<Brie
     lastFailure: await lastFailureLine($, at, loop),
     decisions: loop.findings.filter(one => one.status === 'open' && one.route === 'decision').map(one => `${one.id} ${one.problem.slice(0, 60)}`),
     questions: (await questionsOf($, at.root)).filter(one => one.status === 'open'),
+    work: modePhase(loop),
   }
 }
 

@@ -156,6 +156,8 @@ export type BriefFacts = {
   questions: readonly Question[]
   /** The other sessions' claims (D2), as `claimLines` words them; empty (and unsaid) when no other session holds one. */
   claims?: readonly string[]
+  /** The work mode as the status row names it (`Feature "x" · 3/14 tasks`); absent or `Small fix`: a small fix. */
+  work?: string
 }
 
 /** About three hundred tokens at most. */
@@ -165,7 +167,7 @@ export const BRIEFING_CHARS = 1200
 export function briefing(facts: BriefFacts): string {
   const list = (items: readonly string[], cap = 6): string => `${items.slice(0, cap).join(', ')}${items.length > cap ? ', …' : ''}`
   const lines = [
-    `you are starting cold on ${facts.phase === 'idle' ? 'an open small fix' : facts.phase === 'spec' ? `the spec "${facts.spec ?? ''}" (not approved yet)` : `the approved spec "${facts.spec ?? ''}"`}.`,
+    `you are starting cold on ${facts.phase === 'idle' ? (facts.work === undefined || facts.work === 'Small fix' ? 'an open small fix' : `an open change: ${facts.work}`) : facts.phase === 'spec' ? `the spec "${facts.spec ?? ''}" (not approved yet)` : `the approved spec "${facts.spec ?? ''}"`}.`,
     facts.ready.length > 0 ? `Ready to build: ${list(facts.ready)}.` : '',
     facts.failing.length > 0 ? `Failing or not built: ${list(facts.failing)}.` : '',
     ...(facts.claims ?? []),

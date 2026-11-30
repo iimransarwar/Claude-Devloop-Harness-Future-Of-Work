@@ -243,6 +243,12 @@ describe('4. the cold-start briefing', () => {
     expect(huge.length).toBeLessThanOrEqual(BRIEFING_CHARS)
   })
 
+  test('an open change outside a spec is named by its work mode, not always as a small fix', () => {
+    const facts = { handoffTail: [], phase: 'idle' as const, spec: null, ready: [], failing: [], lastFailure: null, decisions: [], questions: [] }
+    expect(briefing({ ...facts, work: 'Feature "vault-journal" · 14/14 tasks' })).toContain('you are starting cold on an open change: Feature "vault-journal" · 14/14 tasks.')
+    expect(briefing(facts)).toContain('you are starting cold on an open small fix.')
+  })
+
   // Changed by the phase C1 review, F1: the tail comes from the handoff kept in the harness's state, not a file in the working tree.
   test('on the first prompt of a session with an open change, once; again after /clear', async ($, on) => {
     const w = world(on)

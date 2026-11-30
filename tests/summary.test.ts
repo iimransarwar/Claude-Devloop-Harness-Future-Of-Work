@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'claude-code/testing'
-import { cycleSummary } from '../hooks/findings'
+import { cycleSummary, summaryNow } from '../hooks/findings'
 import type { Finding } from '../types'
 
 const finding = (id: string, status: Finding['status'], route: Finding['route'], problem: string): Finding =>
@@ -22,5 +22,14 @@ describe('the review summary (spec §5)', () => {
     expect(text).toMatch(/1 round was discarded because the code changed during review\./)
     expect(text).toMatch(/Tests: none set/)
     expect(text).not.toMatch(/old cycle/)
+  })
+})
+
+describe('the summary passed on says which tree it covers', () => {
+  test('on the tree it covers it is said as it is; once the tree moved, it says so', () => {
+    expect(summaryNow({ tree: 'eaf2e8e3aa', review: { tree: 'eaf2e8e3aa', cycle: { summary: 'Review done: passed in round 1 of 4.' } } })).toBe('Review done: passed in round 1 of 4.')
+    expect(summaryNow({ tree: '674c3c08bb', review: { tree: 'eaf2e8e3aa', cycle: { summary: 'Review done: passed in round 1 of 4.' } } }))
+      .toBe('Review done: passed in round 1 of 4.\nThis covers an earlier tree (eaf2e8e3); the change has moved since, so the review is out of date for the tree now.')
+    expect(summaryNow({ tree: 't', review: { tree: 'x', cycle: { summary: null } } })).toBeNull()
   })
 })
