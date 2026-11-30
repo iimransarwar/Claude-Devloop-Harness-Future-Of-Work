@@ -6,9 +6,10 @@ import type { Loop, Work, WorkMode } from '../types'
 export { workOf } from './modes'
 import type { Config } from './config'
 import { confirm } from './journal'
-import { DOC_FILE, HOTFIX_LIMIT, MAIN_ONLY, reproductionAfter, MODE_NAMES, MODES, modeNamed, modesLabel, modesOf, ownWork, readPlan, scoreModes, signalsOf, suggestMode, suggestionText, workOf } from './modes'
+import { DOC_FILE, HOTFIX_LIMIT, MAIN_ONLY, reproductionAfter, MODE_NAMES, MODES, modeNamed, modesLabel, modesOf, ownWork, planProgress, readPlan, scoreModes, signalsOf, suggestMode, suggestionText, withCommits, workOf } from './modes'
 import { matchesAny } from './rules'
-import { loopOf, note, record, save } from './state'
+import { PLAN_COMMITS } from './scripts'
+import { baseFor, git, loopOf, note, record, save } from './state'
 import type { Engine, Place } from './state'
 
 function hashOf(text: string): string {
@@ -42,7 +43,39 @@ export async function notePlan($: Engine, at: Place, cfg: Config, rel: string | 
   if (work.plan?.path === rel && work.plan.hash === hash) {
     return
   }
-  await save($, at.root, before => ({ ...before, work: { ...workOf(before), plan: { path: rel, hash, done: read.done, total: read.total, tasks: read.tasks, settings: read.settings } } }))
+  // A re-read keeps what the branch's commits said of each task until they are read again.
+  const was = new Map((work.plan?.tasks ?? []).map(one => [one.commit ?? '', one.isCommitted === true]))
+  const tasks = read.tasks.map(one => ({ ...one, isCommitted: one.commit !== undefined && one.commit !== null && was.get(one.commit) === true }))
+  await save($, at.root, before => ({ ...before, work: { ...workOf(before), plan: { path: rel, hash, done: tasks.filter(one => one.isDone || one.isCommitted).length, total: read.total, tasks, settings: read.settings } } }))
+  await notePlanCommits($, at, cfg).catch(() => undefined)
+}
+
+/**
+ * The plan's tasks marked built by the branch's commits: a task whose commit
+ * step's message is the subject of a commit since the change's base counts
+ * as done, ticked or not (a builder in a worktree commits, a coordinator
+ * cherry-picks, and nobody ticks the plan). Read at each stop and prompt.
+ */
+export async function notePlanCommits($: Engine, at: Place, cfg: Config, known?: string | null): Promise<void> {
+  const plan = workOf(await loopOf($)).plan
+  if (plan === null || !plan.tasks.some(one => one.commit !== undefined && one.commit !== null)) {
+    return
+  }
+  // `known`: the base a snapshot just found; else the one the snapshot would find.
+  const base = known !== undefined ? known : await baseFor($, at, cfg.defaultBranch).catch(() => null)
+  const ran = await git($, at, PLAN_COMMITS, [base ?? ''])
+  if (ran === null || ran.code !== 0) {
+    return
+  }
+  const read = withCommits(plan, new Set(ran.out.split('\n').map(one => one.trim()).filter(one => one !== '')))
+  if (read.done === plan.done && read.tasks.every((one, n) => one.isCommitted === (plan.tasks[n]?.isCommitted === true))) {
+    return
+  }
+  await save($, at.root, before => {
+    const now = workOf(before)
+
+    return now.plan?.path === plan.path && now.plan.hash === plan.hash ? { ...before, work: { ...now, plan: { ...now.plan, tasks: read.tasks, done: read.done } } } : before
+  })
 }
 
 /**
@@ -301,7 +334,7 @@ export async function modeCommand($: Engine, at: Place, cfg: Config, args: strin
   const word = args.trim()
   if (word === '') {
     const rows = MODE_NAMES.map(name => `${name === work.mode ? '▸' : (work.also ?? []).includes(name) ? '+' : ' '} ${MODES[name].label.padEnd(18)} ${MODES[name].summary}${MODES[name].isRelaxing && !cfg.modes.relaxable.includes(name) ? ' (not allowed by modes.relaxable)' : ''}`)
-    const plan = work.plan === null ? '' : `\nPlan in use: ${work.plan.path} (${work.plan.done}/${work.plan.total} tasks)`
+    const plan = work.plan === null ? '' : `\nPlan in use: ${work.plan.path} (${planProgress(work.plan)})`
 
     return [`Mode: ${modesLabel(work)} (${work.reason}${work.isPinned ? ', set by a person' : ''}).${plan}`, '', ...rows, '', '/devloop mode <name> switches the main mode; /devloop mode add <name> and drop <name> add and remove a side mode; /devloop mode auto lets the agent decide again.'].join('\n')
   }
@@ -364,7 +397,7 @@ export async function modeCommand($: Engine, at: Place, cfg: Config, args: strin
 export function modeLine(work: Work, sizes?: { branch: number; own: number }): string {
   const def = MODES[work.mode]
   const sides = modesOf(work).slice(1).map(one => ` Side mode ${MODES[one].label}: ${MODES[one].rails}.`).join('')
-  const plan = work.plan === null || work.mode !== 'feature' ? '' : ` Plan: ${work.plan.path}, ${work.plan.done}/${work.plan.total} tasks done.`
+  const plan = work.plan === null || work.mode !== 'feature' ? '' : ` Plan: ${work.plan.path}, ${planProgress(work.plan)}.`
   const phase = work.mode === 'reverse' ? ` Phase: ${work.phase === 'rebuild' ? 'rebuild' : 'investigate (product code is read-only; keep the ledger in .devloop/investigations/: each conclusion observed, inferred or unknown, with its evidence)'}.` : ''
   const pending = work.pending === null ? '' : ` ${work.pending.isSide === true ? `Adding ${MODES[work.pending.mode].label.toLowerCase()} as a side mode` : `A switch to ${MODES[work.pending.mode].label.toLowerCase()} mode`} waits for the person's answer.`
 

@@ -150,6 +150,24 @@ fi
 if [ -n "$base" ]; then echo "$base"; else echo unknown; fi
 `
 
+// The subjects of the commits a change holds (from its base, or HEAD's recent
+// history with none), newest first: a plan task whose commit step's message
+// is among them is built, ticked or not. Merges are left out.
+export const PLAN_COMMITS = `
+# devloop:plan-commits
+git rev-parse -q --verify HEAD >/dev/null 2>&1 || exit 0
+if [ -n "$1" ]; then git log --no-merges --format=%s "$1..HEAD" 2>/dev/null | head -n 5000; else git log --no-merges --format=%s -n 5000 HEAD 2>/dev/null; fi
+`
+
+// A commit a person names as the change's base: its full name when it is a
+// commit HEAD descends from, else "no".
+export const CHECK_BASE = `
+# devloop:check-base
+full=$(git rev-parse -q --verify "$1^{commit}" 2>/dev/null) || { echo no; exit 0; }
+git merge-base --is-ancestor "$full" HEAD 2>/dev/null || { echo no; exit 0; }
+echo "$full"
+`
+
 export const BASE_POLICY = `
 # devloop:base-policy
 git cat-file -e "$1:./devloop.json" 2>/dev/null || exit 3
