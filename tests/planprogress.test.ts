@@ -84,6 +84,30 @@ describe('a plan task is built when its commit is on the branch, ticked or not',
     expect(loopOf(w).work?.plan?.done).toBe(3)
     expect(w.scriptArgs['plan-commits']).toEqual(['b0'])
   })
+
+  test('a Commit step that gives its message as a code span: **Step N: Commit** `msg`, or **Commit:** `msg`', () => {
+    const subject = 'SIS-00000xx feat(vault): the Notes page by date, with a calendar view and search [skip ci]'
+    expect(commitOf([`- [x] **Step 5: Commit** \`${subject}\``])).toBe(subject)
+    expect(commitOf(['- [ ] **Commit:** `fix: b`'])).toBe('fix: b')
+    expect(commitOf(['- [ ] **Step 3: Commit** `git commit -m "feat: c"`'])).toBe('feat: c')
+    // Prose that names a file to commit is no message.
+    expect(commitOf(['Then commit `lib/journal.dart` with the rest.'])).toBeNull()
+    const plan = readPlan(['### Task 1: Notes page', `- [ ] **Step 5: Commit** \`${subject}\``, '### Task 2: Note page', '- [ ] **Step 3: Commit** `feat: note page`'].join('\n'))!
+    expect(withCommits(plan, new Set([subject])).done).toBe(1)
+  })
+
+  test('a plan an earlier devloop stored, with no commit read for any task, is read again for them at the next stop', async ($, on) => {
+    const w = world(on)
+    const tasks = readPlan(PLAN)!.tasks.map(({ commit: _commit, ...one }) => one)
+    const plan = { path: 'docs/superpowers/plans/vault.md', hash: 'old', done: 1, total: 4, tasks, settings: null }
+    w.store['loop:/repo'] = { shape: 'loop-13', value: { ...FRESH, root: '/repo', sessionId: 's1', work: { ...FRESH.work, mode: 'feature', isPinned: true, reason: 'a plan', at: 0, plan, declined: {}, pending: null } } }
+    w.files['/repo/docs/superpowers/plans/vault.md'] = PLAN
+    await start($)
+    w.outputs['#plan-commits'] = 'feat(vault): journal screen\nfeat(vault): journal entry model\n'
+    change(w, 'lib/journal.dart')
+    await stop($)
+    expect(loopOf(w).work?.plan?.done).toBe(3)
+  })
 })
 
 describe('the bar does not read as nothing built or nothing tested', () => {

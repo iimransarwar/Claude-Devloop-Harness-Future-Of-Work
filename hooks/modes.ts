@@ -377,7 +377,8 @@ export const isTaskDone = (task: PlanTask): boolean => task.isDone || task.isCom
 /**
  * The subject of the last commit a task's steps make: the first line of a
  * `git commit -m "..."` (or '...', `-am`, `--message`), or of the heredoc a `-m "$(cat <<'EOF'`
- * opens. Null when the task writes no commit.
+ * opens; or the code span a Commit step gives, as in `**Step 5: Commit** \`msg\``.
+ * Null when the task writes no commit.
  */
 export function commitOf(body: readonly string[]): string | null {
   let found: string | null = null
@@ -385,6 +386,11 @@ export function commitOf(body: readonly string[]): string | null {
     const line = body[at] ?? ''
     const m = line.match(/\bgit\s+commit\b.*?\s(?:-[a-zA-Z]*m\s+|--message[=\s]+)(["'])(.*)$/)
     if (m === null) {
+      // A Commit step that gives its message as a code span: `**Step 5: Commit** \`msg\`` or `**Commit:** \`msg\``.
+      const span = line.match(/\*\*(?:Step\s+\d+\s*:\s*)?Commit:?\*\*\s*:?\s*`([^`]+)`/i)?.[1]?.trim()
+      if (span !== undefined && span !== '') {
+        found = /^git\s+commit\b/.test(span) ? commitOf([span]) ?? found : span
+      }
       continue
     }
     const rest = m[2] ?? ''

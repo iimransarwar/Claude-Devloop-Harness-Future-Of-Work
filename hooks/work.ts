@@ -57,7 +57,22 @@ export async function notePlan($: Engine, at: Place, cfg: Config, rel: string | 
  * cherry-picks, and nobody ticks the plan). Read at each stop and prompt.
  */
 export async function notePlanCommits($: Engine, at: Place, cfg: Config, known?: string | null): Promise<void> {
-  const plan = workOf(await loopOf($)).plan
+  let plan = workOf(await loopOf($)).plan
+  // A plan an earlier devloop stored has no commit read for any task: its file is read again for them.
+  if (plan !== null && plan.tasks.every(one => one.commit === undefined)) {
+    const text = await $.fs.read(`${at.root}/${plan.path}`).catch(() => null)
+    const read = text === null ? null : readPlan(text)
+    if (text !== null && read !== null) {
+      const again = { ...plan, hash: hashOf(text), done: read.done, total: read.total, tasks: read.tasks, settings: read.settings }
+      const path = plan.path
+      await save($, at.root, before => {
+        const now = workOf(before)
+
+        return now.plan?.path === path ? { ...before, work: { ...now, plan: again } } : before
+      })
+      plan = again
+    }
+  }
   if (plan === null || !plan.tasks.some(one => one.commit !== undefined && one.commit !== null)) {
     return
   }
