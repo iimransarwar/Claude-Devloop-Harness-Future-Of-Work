@@ -366,7 +366,7 @@ export function reviewRefusal(loop: Loop, cfg: Config, isReviewedHere: boolean):
     return 'Spike mode: an experiment gets no review; switch to the mode the real work needs (/devloop mode) when it is worth keeping.'
   }
   if (hasMode(loop.work, 'quick')) {
-    return 'Quick mode: no review rounds start; choose Standard or Thorough (/devloop modes) when this work should be reviewed.'
+    return 'Quick mode: no review rounds start; choose Standard or Thorough (/devloop mode) when this work should be reviewed.'
   }
 
   return isReviewedHere ? `This tree was already reviewed in round ${loop.review.round}.` : null

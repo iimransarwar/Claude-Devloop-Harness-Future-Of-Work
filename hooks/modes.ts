@@ -125,8 +125,9 @@ export function modesOf(work: Pick<Work, 'mode'> & Partial<Pick<Work, 'also'>> |
   if (work === null || work === undefined) {
     return []
   }
+  // A spec build keeps its own locks; of the side modes only Thorough, which only adds checks, joins it.
   if (work.mode === 'spec') {
-    return ['spec']
+    return (work.also ?? []).includes('thorough') ? ['spec', 'thorough'] : ['spec']
   }
 
   return [...new Set([work.mode, ...(work.also ?? []).filter(one => one !== 'spec')])]
@@ -169,7 +170,8 @@ export function modesLabel(work: Pick<Work, 'mode'> & Partial<Pick<Work, 'also'>
  * Null when there were none: the next change starts as a small fix.
  */
 export function promoted(work: Work | undefined): Work | undefined {
-  const also = work?.also ?? []
+  // The depth belongs to the change that closed: the next one starts at Standard, so Quick never carries over unseen.
+  const also = (work?.also ?? []).filter(one => !isDepth(one))
   const [first, ...rest] = also
   if (work === undefined || first === undefined) {
     return undefined
