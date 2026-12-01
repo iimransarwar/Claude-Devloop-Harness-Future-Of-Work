@@ -3,6 +3,7 @@
 
 import type { Phase } from '../types'
 import type { Strictness } from './setup'
+import { DESIGN_INTRO, DESIGN_PARTS, FIRST_READER_LINE } from './spec'
 
 /**
  * The devloop.json setup writes: only what a person is likely to
@@ -92,11 +93,20 @@ remains.
 
 1. (criterion)
 
+## Design
+${DESIGN_INTRO}
+
+${DESIGN_PARTS.map(part => `### ${part.heading}\n${part.placeholder}`).join('\n\n')}
+
 ## Risks and assumptions
+Mark each guess where the spec makes it: the word ASSUMED, then high, medium
+or low for what a wrong guess would cost, a colon and the guess, all in square
+brackets. The approval dialog lists them, the high ones word for word.
 - (what could go wrong, and what is assumed without being checked)
 
 ## Notes for the reviewer
 - (the paths that matter, the criteria checked by a person, what would make this wrong)
+${FIRST_READER_LINE}
 `
 
 export const FEATURES = `${JSON.stringify(

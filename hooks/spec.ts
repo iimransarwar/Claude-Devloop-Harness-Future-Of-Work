@@ -62,8 +62,8 @@ const CLARIFY = /\[NEEDS CLARIFICATION/i
  * Why a spec cannot be approved as it stands, one line each: the template's
  * placeholder, a feature list that is not a list, an entry with no id,
  * duplicate ids, a feature without a check, a dependency on no feature or a
- * cycle, criteria that are not numbers, and an open `[NEEDS CLARIFICATION]`.
- * Empty when it can be approved.
+ * cycle, criteria that are not numbers, an open `[NEEDS CLARIFICATION]`, and
+ * what `designProblems` finds. Empty when it can be approved.
  */
 export function specProblems(featuresText: string, specText: string): string[] {
   const out: string[] = []
@@ -120,6 +120,7 @@ export function specProblems(featuresText: string, specText: string): string[] {
   if (open > 0) {
     out.push(`SPEC.md still has ${open} [NEEDS CLARIFICATION] marker${open === 1 ? '' : 's'}: answer each question in the spec first`)
   }
+  out.push(...designProblems(specText))
 
   return out
 }
@@ -244,4 +245,341 @@ export function readyFeatures(loop: Loop): string[] {
 
     return one !== undefined && !(one.passes && one.tree === loop.tree) && missingDeps(loop, id).length === 0
   })
+}
+
+// ---------------------------------------------------------------- the design a spec carries (0.12)
+
+/** How much a spec covers, as its `Kind: … · Size: …` line says. */
+export type SpecSize = 'full' | 'standard' | 'lite'
+
+/** The size the spec's header line names; null while it is the template's or the spec has none (an older spec). */
+export function sizeOf(specText: string): SpecSize | null {
+  const size = /^\s*Kind:.*\bSize:\s*(full|standard|lite)\b/im.exec(specText)?.[1]
+
+  return size === undefined ? null : size.toLowerCase() as SpecSize
+}
+
+/**
+ * One part of the `## Design` section, as the template writes it. `isRequired`
+ * parts cannot be left out of a full spec, even with a reason; `needsDiagram`
+ * parts of a full spec hold at least one mermaid diagram.
+ */
+export type DesignPart = { heading: string; placeholder: string; isRequired: boolean; needsDiagram: boolean }
+
+/** The parts of the Design section, in the order the template writes them. */
+export const DESIGN_PARTS: readonly DesignPart[] = [
+  {
+    heading: 'Approaches',
+    placeholder: '(The two or three ways this could be built, what each would cost and risk, which one the person picked, and why the others lost.)',
+    isRequired: true,
+    needsDiagram: false,
+  },
+  {
+    heading: 'Architecture',
+    placeholder: '(The parts this change adds or touches, what each one is responsible for, and where the boundaries between them sit. Draw it.)',
+    isRequired: true,
+    needsDiagram: true,
+  },
+  {
+    heading: 'Data model',
+    placeholder: '(Each record or entity: its fields with their types and rules, its keys, and how it relates to the others. Draw it when there is more than one.)',
+    isRequired: false,
+    needsDiagram: false,
+  },
+  {
+    heading: 'Behaviour',
+    placeholder: '(How the main flows run: the states a record moves through and what moves it, and the order of calls between parts or systems. Draw it.)',
+    isRequired: true,
+    needsDiagram: true,
+  },
+  {
+    heading: 'Interfaces',
+    placeholder: '(Every route, function, command, message or file that another part, system or test relies on: its name, inputs, outputs and errors, exactly as the tests call it.)',
+    isRequired: false,
+    needsDiagram: false,
+  },
+  {
+    heading: 'Screens',
+    placeholder: '(Each screen, page or printed output a person sees: a text sketch of its layout, with its fields, buttons and messages named as the tests name them.)',
+    isRequired: false,
+    needsDiagram: false,
+  },
+  {
+    heading: 'Failure and edge cases',
+    placeholder: '(What can go wrong or arrive unexpected: bad input, a duplicate, a timeout, a half-finished step, a missing permission. For each, what the system does and what the person is told.)',
+    isRequired: false,
+    needsDiagram: false,
+  },
+  {
+    heading: 'Security and performance',
+    placeholder: '(Who may do what, how data is protected in storage and on the way, and every limit on size, time or load, given as numbers.)',
+    isRequired: false,
+    needsDiagram: false,
+  },
+  {
+    heading: 'Glossary',
+    placeholder: '(Each term from the domain that the spec uses, with the one meaning it has here.)',
+    isRequired: false,
+    needsDiagram: false,
+  },
+]
+
+/** The line the template writes under `## Design`, telling each size what to do with the section. */
+export const DESIGN_INTRO = '(How this will be built, for a builder who has only this folder. Full: fill every part below. Standard: fill the parts this change touches and write "Unchanged" under the others. Lite: replace the whole section, parts and all, with one line: "None: <why>". Diagrams are mermaid blocks; keep each one small enough to take in at a glance.)'
+
+/** The line the template writes under `## Notes for the reviewer` for the first-reader check. */
+export const FIRST_READER_LINE = '- First-reader check: (what a reader new to this spec still had to guess, and how each guess was settled)'
+
+/** The words that open a diagram of each kind mermaid draws. */
+const DIAGRAM_KINDS = new Set([
+  'flowchart', 'graph', 'sequenceDiagram', 'classDiagram', 'stateDiagram', 'stateDiagram-v2', 'erDiagram', 'journey', 'gantt', 'pie',
+  'quadrantChart', 'requirementDiagram', 'gitGraph', 'C4Context', 'C4Container', 'C4Component', 'C4Dynamic', 'C4Deployment', 'mindmap',
+  'timeline', 'sankey-beta', 'xychart-beta', 'block-beta', 'packet-beta', 'architecture-beta', 'kanban', 'radar-beta', 'treemap-beta',
+])
+
+type Line = { text: string; n: number; isFenced: boolean }
+
+const FENCE = /^\s{0,3}(`{3,}|~{3,})/
+const CLOSING_FENCE = /^\s{0,3}(`{3,}|~{3,})\s*$/
+
+/** The run of backticks or tildes a line opens a fenced block with, or null. */
+const fenceOf = (text: string): string | null => FENCE.exec(text)?.[1] ?? null
+
+/** Whether a line closes a block opened with `fence`: the same character, at least as many, and nothing after. */
+function closes(text: string, fence: string): boolean {
+  const run = CLOSING_FENCE.exec(text)?.[1]
+
+  return run !== undefined && run.charAt(0) === fence.charAt(0) && run.length >= fence.length
+}
+
+/** The spec's lines, numbered from 1, each saying whether it sits inside a fenced block (the fence lines count as inside). */
+function linesOf(specText: string): Line[] {
+  let fence: string | null = null
+
+  return specText.split('\n').map((text, i) => {
+    if (fence === null) {
+      fence = fenceOf(text)
+
+      return { text, n: i + 1, isFenced: fence !== null }
+    }
+    if (closes(text, fence)) {
+      fence = null
+    }
+
+    return { text, n: i + 1, isFenced: true }
+  })
+}
+
+/** The lines under the `## <name>` heading, up to the next heading of level one or two; null when the spec has no such heading. */
+function sectionOf(lines: readonly Line[], name: string): Line[] | null {
+  const heading = new RegExp(`^\\s{0,3}##\\s+${name}\\s*$`, 'i')
+  const start = lines.findIndex(line => !line.isFenced && heading.test(line.text))
+  if (start === -1) {
+    return null
+  }
+  const rest = lines.slice(start + 1)
+  const end = rest.findIndex(line => !line.isFenced && /^\s{0,3}#{1,2}\s/.test(line.text))
+
+  return end === -1 ? rest : rest.slice(0, end)
+}
+
+/** Each `### <heading>` part of a section, by its heading as written, with the lines under it. */
+function partsOf(section: readonly Line[]): Map<string, Line[]> {
+  const parts = new Map<string, Line[]>()
+  let current: Line[] | null = null
+  for (const line of section) {
+    const heading = line.isFenced ? undefined : /^\s{0,3}###\s+(.+?)\s*#*\s*$/.exec(line.text)?.[1]
+    if (heading !== undefined) {
+      current = []
+      parts.set(heading, current)
+    } else if (current !== null) {
+      current.push(line)
+    }
+  }
+
+  return parts
+}
+
+/** A mermaid block: where it opens, its body, and whether it is closed. */
+type Diagram = { n: number; body: string[]; isClosed: boolean }
+
+/** The mermaid blocks among some lines. */
+function diagramsIn(lines: readonly Line[]): Diagram[] {
+  const out: Diagram[] = []
+  let current: { diagram: Diagram; fence: string } | null = null
+  for (const line of lines) {
+    if (current === null) {
+      const fence = /^\s{0,3}(`{3,}|~{3,})\s*mermaid\b/i.exec(line.text)?.[1]
+      if (fence !== undefined) {
+        const diagram: Diagram = { n: line.n, body: [], isClosed: false }
+        current = { diagram, fence }
+        out.push(diagram)
+      }
+      continue
+    }
+    if (closes(line.text, current.fence)) {
+      current.diagram.isClosed = true
+      current = null
+    } else {
+      current.diagram.body.push(line.text)
+    }
+  }
+
+  return out
+}
+
+/** The word a diagram opens with, past blank lines, `%%` comments and a `---` settings block; null for an empty diagram. */
+function kindOf(body: readonly string[]): string | null {
+  let isInSettings = false
+  for (const raw of body) {
+    const text = raw.trim()
+    if (isInSettings) {
+      isInSettings = text !== '---'
+      continue
+    }
+    if (text === '' || text.startsWith('%%')) {
+      continue
+    }
+    if (text === '---') {
+      isInSettings = true
+      continue
+    }
+
+    return /^([A-Za-z0-9-]+)/.exec(text)?.[1] ?? text
+  }
+
+  return null
+}
+
+/**
+ * Why the spec's mermaid diagrams would not draw, one line each: a block
+ * never closed, an empty one, or one that does not open with a kind of
+ * diagram mermaid knows. A first check only: a diagram that passes it can
+ * still hold a mistake further down, so the skill asks for a preview.
+ */
+export function diagramProblems(specText: string): string[] {
+  return diagramsIn(linesOf(specText)).flatMap(diagram => {
+    if (!diagram.isClosed) {
+      return [`the mermaid diagram at line ${diagram.n} of SPEC.md is never closed: end it with a fence line`]
+    }
+    const kind = kindOf(diagram.body)
+    if (kind === null) {
+      return [`the mermaid diagram at line ${diagram.n} of SPEC.md is empty`]
+    }
+
+    return DIAGRAM_KINDS.has(kind) ? [] : [`the mermaid diagram at line ${diagram.n} of SPEC.md opens with "${clipWord(kind)}", which is no kind of diagram mermaid draws (flowchart, sequenceDiagram, stateDiagram-v2, erDiagram, classDiagram, C4Context, ...)`]
+  })
+}
+
+const clipWord = (word: string): string => (word.length > 40 ? `${word.slice(0, 40)}…` : word)
+
+/** Text the template wrote and the writer has not replaced: matched on its opening words, so a half-edited line still counts. */
+const holds = (specText: string, template: string): boolean => specText.includes(template.slice(0, 60))
+
+/** A part left out with no reason given. */
+const isBareNone = (text: string): boolean => /^(none|n\/a|na|-|tbd|todo)\.?$/i.test(text)
+
+/** A part a full spec leaves out, with or without a reason. */
+const isLeftOut = (text: string): boolean => /^(none|n\/a|not needed|not applicable)\b/i.test(text)
+
+/**
+ * Why the spec's design refuses an approval, one line each. Any size: the
+ * template's Design or first-reader text left in place, and a diagram that
+ * would not draw. A full spec whose Design section is there must also have
+ * every part, none empty or left out without a reason; Approaches,
+ * Architecture and Behaviour cannot be left out, and Architecture and
+ * Behaviour each hold a diagram. A spec with no Design section at all (one
+ * written before the section existed) is not refused here: `designNotes`
+ * says so in the approval dialog.
+ */
+export function designProblems(specText: string): string[] {
+  const out: string[] = []
+  if (holds(specText, DESIGN_INTRO)) {
+    out.push('the Design section still holds the template\'s instructions: replace them with the design (full or standard), or the whole section with one line, "None: <why>" (lite)')
+  }
+  for (const part of DESIGN_PARTS) {
+    if (holds(specText, part.placeholder)) {
+      out.push(`the Design section's "${part.heading}" part still holds the template's text`)
+    }
+  }
+  if (holds(specText, FIRST_READER_LINE)) {
+    out.push('Notes for the reviewer still holds the template\'s first-reader line: run the first-reader check (the devloop:spec-reader agent) and write down what it asked and how each question was settled')
+  }
+  out.push(...diagramProblems(specText))
+  const lines = linesOf(specText)
+  const design = sectionOf(lines, 'Design')
+  if (sizeOf(specText) !== 'full' || design === null) {
+    return out
+  }
+  const parts = partsOf(design)
+  const find = (heading: string): Line[] | undefined =>
+    [...parts.entries()].find(([written]) => written.toLowerCase() === heading.toLowerCase())?.[1]
+  for (const part of DESIGN_PARTS) {
+    const body = find(part.heading)
+    if (body === undefined) {
+      out.push(`a full spec's Design section needs a "### ${part.heading}" part`)
+      continue
+    }
+    const text = body.filter(line => !line.isFenced).map(line => line.text.trim()).filter(line => line !== '').join(' ')
+    const hasDiagram = diagramsIn(body).length > 0
+    // A sketch in a fenced block (a screen, a table of fields) is content too.
+    const hasBlock = body.some(line => line.isFenced && !FENCE.test(line.text) && line.text.trim() !== '')
+    if (text === '' && !hasBlock) {
+      out.push(`the Design section's "${part.heading}" part is empty`)
+    } else if (isBareNone(text) && !hasBlock) {
+      out.push(`the Design section's "${part.heading}" part is left out without a reason: write "None: <why>"`)
+    } else if (part.isRequired && isLeftOut(text) && !hasBlock) {
+      out.push(`a full spec cannot leave out the Design section's "${part.heading}" part`)
+    } else if (part.needsDiagram && !hasDiagram) {
+      out.push(`the Design section's "${part.heading}" part needs a mermaid diagram: a full spec draws its architecture and its main flow`)
+    }
+  }
+
+  return out
+}
+
+/** How much a wrong guess would cost, as the writer ranked it. */
+export type Impact = 'high' | 'medium' | 'low'
+
+/** A guess the spec makes, marked where it is made as `[ASSUMED high: …]` (or medium, low, or unranked). */
+export type Assumption = { impact: Impact | null; text: string }
+
+/** The guesses the spec marks, in the order they appear, a marker that wraps across lines read whole; text in fenced blocks is left out. */
+export function assumptionsOf(specText: string): Assumption[] {
+  const prose = linesOf(specText).filter(line => !line.isFenced).map(line => line.text).join('\n')
+
+  return [...prose.matchAll(/\[ASSUMED(?:\s+(high|medium|low))?\s*:\s*([^\]]+)\]/gi)]
+    .map(found => ({ impact: (found[1]?.toLowerCase() ?? null) as Impact | null, text: (found[2] ?? '').replace(/\s+/g, ' ').trim() }))
+}
+
+/**
+ * What the person should know before approving, though none of it refuses
+ * the approval: a full spec with no Design section, a full or standard spec
+ * with no first-reader check written down, and the guesses the spec makes,
+ * high-impact ones word for word.
+ */
+export function designNotes(specText: string): string[] {
+  const size = sizeOf(specText)
+  const lines = linesOf(specText)
+  const out: string[] = []
+  if (size === 'full' && sectionOf(lines, 'Design') === null) {
+    out.push('SPEC.md has no Design section (it was written before devloop 0.12, or the section was removed): a builder gets no architecture, data model, flows or diagrams from it.')
+  }
+  if ((size === 'full' || size === 'standard') && !lines.some(line => !line.isFenced && /first-reader check\s*:/i.test(line.text))) {
+    out.push('No first-reader check is written under Notes for the reviewer: nobody new to the spec has read it for guesses.')
+  }
+  const guesses = assumptionsOf(specText)
+  if (guesses.length > 0) {
+    const count = (impact: Impact | null): number => guesses.filter(one => one.impact === impact).length
+    const high = guesses.filter(one => one.impact === 'high').map(one => `"${one.text}"`)
+    const rest = [
+      high.length > 0 ? `high impact: ${high.join('; ')}` : '',
+      count('medium') > 0 ? `medium: ${count('medium')}` : '',
+      count('low') > 0 ? `low: ${count('low')}` : '',
+      count(null) > 0 ? `unranked: ${count(null)}` : '',
+    ].filter(one => one !== '')
+    out.push(`Assumptions the spec makes (${guesses.length}): ${rest.join('; ')}.`)
+  }
+
+  return out
 }

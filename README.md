@@ -25,6 +25,12 @@ leaves the merge to you.
 - **Specs it cannot quietly rewrite.** For bigger work you approve a spec
   with a check for each requirement. The checks lock, and a feature counts as
   done only when the harness has run its check.
+- **Specs an agent can build from.** A spec carries its design: the ways
+  considered and the pick, the architecture, data model, states and flows as
+  diagrams, every interface the tests call, screen sketches, failure cases,
+  limits as numbers and a glossary. Each guess is marked and ranked, and a
+  fresh agent reads the spec for anything a builder would still have to
+  guess before you see it.
 - **It knows when to stop.** Capped fix and review rounds, and a hard stop
   after repeated failures, so a stuck agent reports back instead of burning
   a day.
@@ -320,8 +326,8 @@ stops after 12 hours or when you are back, and your Mac must stay awake.
 | --- | --- |
 | `hooks/` | The harness: guards, the stop check, the gate, review, the ledger. |
 | `cli/`, `dist/devloop.mjs` | The command line, and its committed build. |
-| `agents/` | The read-only `reviewer` and the `learner` that proposes rules. |
-| `skills/spec/` | The skill that interviews you and writes a spec. |
+| `agents/` | The read-only `reviewer`, the `learner` that proposes rules, and the `spec-reader` that reads a spec for guesses. |
+| `skills/spec/` | The skill that interviews you and writes a spec, with its design. |
 | `output-styles/` | `Lean`, an optional short-reply output style. |
 | `schemas/` | JSON schemas for the records devloop writes. |
 | `cache-guard/` | The bundled cache-guard. |
