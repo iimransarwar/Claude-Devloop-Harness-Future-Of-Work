@@ -32,7 +32,7 @@ import { followupLines } from './followup'
 import { account, activeItems, candidateText, itemRef } from './checklist'
 import { candidateContext, checklistsCommand, selectedLists } from './checklists'
 import { historyOf, taskFiles } from './evals'
-import { parseFeatures, readyFeatures, specProblems, unmappedCriteria } from './spec'
+import { assumptionsOf, designNotes, parseFeatures, readyFeatures, specProblems, unmappedCriteria } from './spec'
 import {
   attributionOf, brief, bump, cacheOf, clearKept, credentialNames, factsOf, fingerprintOf, git, judgeFeatureCheck, ledger, locate, tasksFactsOf, tasksProbe,
   heldPolicy, metrics, note, policyInForce, questionsOf, record, refresh, run, save, saveCache, saveQuestions, snapshot, specDir,
@@ -338,7 +338,9 @@ const isSameHashes = (a: Record<string, string> | null, b: Record<string, string
  * it is ever run, and a refused one is not run (B2.1 F6). Before the dialog
  * the harness runs every check (red before green): checks that already pass
  * are vacuous, and the dialog lists each check's command, the vacuous ones,
- * the check-integrity lint and the acceptance criteria no feature covers.
+ * the check-integrity lint, the acceptance criteria no feature covers, and
+ * the design notes: a missing Design section or first-reader check, and the
+ * assumptions the spec marks, high-impact ones word for word.
  * What is approved is the text the checks ran on: the spec, its features and
  * the test files are read again after the dialog, and a change while the
  * person decided refuses the approval (B2.1 F5).
@@ -394,6 +396,8 @@ async function approve($: Engine, at: Place, cfg: Config, e: CommandRunInput): P
   }
   const lint = features.flatMap(one => lintCheck(one.check).map(problem => `${one.id}: ${problem}`))
   const unmapped = unmappedCriteria(specText, features)
+  // The guesses a wrong answer to would cost most, said again once the spec is approved (0.12).
+  const highImpact = assumptionsOf(specText).filter(one => one.impact === 'high').map(one => one.text)
   // Checklist items that apply (D2): each must be kept (a feature names it), judged by a person, or struck with a reason; none may be left unaccounted for.
   const snapNow = await snapshot($, at, cfg)
   const lists = await selectedLists($, at, loop, snapNow.tree === null ? null : snapNow.base).catch(() => [])
@@ -420,6 +424,7 @@ async function approve($: Engine, at: Place, cfg: Config, e: CommandRunInput): P
     infra.length > 0 ? `Could not run at all: ${named(infra)}.` : '',
     `Check integrity: ${named(lint)}.`,
     `Acceptance criteria no feature covers: ${named(unmapped)}.`,
+    ...designNotes(specText),
     refs.length > 0 ? `Checklist items, each with how it is verified: kept (a feature names each): ${routed(accounted.kept)}; judged by a person (the report lists them; never the gate): ${routed(accounted.person)}; struck as not applicable: ${routed(accounted.struck)}.` : '',
   ].filter(line => line !== '').join('\n')
   const isYes = await confirm($, question, 'Approve', 'Not yet')
@@ -458,6 +463,7 @@ async function approve($: Engine, at: Place, cfg: Config, e: CommandRunInput): P
     vacuous.length > 0 ? `Vacuous checks, approved as they are and recorded on the change: ${vacuous.join(', ')}.` : '',
     infra.length > 0 ? `Checks that could not run at approval: ${infra.join(', ')}.` : '',
     unmapped.length > 0 ? `Acceptance criteria no feature covers: ${unmapped.join(', ')}.` : '',
+    highImpact.length > 0 ? `High-impact assumptions approved with the spec: ${highImpact.map(one => `"${one}"`).join('; ')}.` : '',
   ].filter(line => line !== '')
 
   return {

@@ -5,7 +5,8 @@ import type { Config } from '../hooks/config'
 import { judgeCommand, judgeEdit, removedTests, whereOf } from '../hooks/rules'
 import { parse as parseIn } from '../hooks/shell'
 import {
-  coveredBy, criteriaOf, fingerprintInput, missingDeps, parseFeatures, readyFeatures, specProblems, unmappedCriteria,
+  assumptionsOf, coveredBy, criteriaOf, DESIGN_PARTS, designNotes, designProblems, diagramProblems, fingerprintInput, FIRST_READER_LINE, missingDeps, parseFeatures,
+  readyFeatures, sizeOf, specProblems, unmappedCriteria,
 } from '../hooks/spec'
 import { FRESH } from '../hooks/state'
 import { FEATURES, spec as specTemplate } from '../hooks/templates'
@@ -89,18 +90,25 @@ describe('the SPEC.md template and the devloop:spec skill (spec-interview note, 
       .replace('(What should be true for the user when this is done, in two or three sentences.)', 'A user who forgot a password can set a new one.')
       .replace(/^- \(.*\)$/gm, '- one line')
       .replace('1. (criterion)', '1. A reset request sends one email.\n2. The email reads clearly (checked by a person).')
+      .replace(/## Design\n[\s\S]*?(?=## Risks and assumptions)/, '## Design\nNone: a lite change, for the test.\n\n')
+      .replace(FIRST_READER_LINE, '- First-reader check: not run (lite).')
   const features = list([{ id: 'reset-email', description: 'one email', check: 'npm test -- reset', criteria: [1] }])
 
   test('the new template carries the new header lines and sections, and keeps the placeholders the approval refuses', async () => {
     const text = specTemplate('reset')
     expect(text).toMatch(/^# reset\nKind: .* · Size: .*\nRelated specs: /)
     expect(text.match(/^## .*$/gm)).toEqual([
-      '## Intent', '## Context', '## Constraints', '## Out of scope', '## Acceptance criteria', '## Risks and assumptions', '## Notes for the reviewer',
+      '## Intent', '## Context', '## Constraints', '## Out of scope', '## Acceptance criteria', '## Design', '## Risks and assumptions', '## Notes for the reviewer',
     ])
+    expect(text.match(/^### .*$/gm)).toEqual(DESIGN_PARTS.map(part => `### ${part.heading}`))
     expect(specProblems(FEATURES, text)[0]).toMatch(/template's placeholder/)
-    expect(specProblems(features, text)).toEqual([
-      'the spec still holds the template\'s placeholder: each acceptance criterion needs a real entry in features.json with a "check" command',
-    ])
+    const problems = specProblems(features, text)
+    expect(problems[0]).toBe('the spec still holds the template\'s placeholder: each acceptance criterion needs a real entry in features.json with a "check" command')
+    expect(problems).toContain('the Design section still holds the template\'s instructions: replace them with the design (full or standard), or the whole section with one line, "None: <why>" (lite)')
+    expect(problems).toContain('the Design section\'s "Behaviour" part still holds the template\'s text')
+    expect(problems.some(one => /first-reader line/.test(one))).toBe(true)
+    // The template's own words about assumptions are not an assumption.
+    expect(assumptionsOf(text)).toEqual([])
   })
 
   test('filled, it passes the approval checks; an open question still refuses it; a criterion checked by a person is listed as uncovered', async () => {
@@ -241,3 +249,97 @@ describe('test-weakening detection (DESIGN 11)', () => {
     expect(judgeCommand('rm src/a.test.ts', cfg, building, at)?.rule).toBe('tests-locked')
   })
 })
+
+describe('the Design section, diagrams and assumptions (0.12)', () => {
+  const features = list([{ id: 'a', check: 'npm test -- a', criteria: [1] }])
+  const ARCH = 'Two parts: the form and the store.\n```mermaid\nflowchart LR\n  Form --> Store\n```'
+  const FLOW = 'A request opens and closes.\n```mermaid\nstateDiagram-v2\n  [*] --> Open\n  Open --> [*]\n```'
+  const spec = (size: string, design: string, notes = '- First-reader check: 2 guesses, both settled.') =>
+    `# login\nKind: new feature · Size: ${size}\nRelated specs: none\n\n## Intent\nSign in.\n\n## Acceptance criteria\n1. A wrong password is refused.\n\n${design}\n## Risks and assumptions\n- none\n\n## Notes for the reviewer\n${notes}\n`
+  const design = (parts: Record<string, string> = {}, leave: string[] = []): string =>
+    `## Design\n${DESIGN_PARTS.filter(part => !leave.includes(part.heading)).map(part => `### ${part.heading}\n${parts[part.heading] ?? 'Written out.'}\n`).join('\n')}`
+  const FULL = design({ Architecture: ARCH, Behaviour: FLOW })
+
+  test('the size comes from the Kind line; the template and an older spec have none', async () => {
+    expect(sizeOf(spec('full', FULL))).toBe('full')
+    expect(sizeOf(spec('Standard', FULL))).toBe('standard')
+    expect(sizeOf(specTemplate('x'))).toBeNull()
+    expect(sizeOf(SPEC)).toBeNull()
+  })
+
+  test('a full spec with every part, and Architecture and Behaviour drawn, can be approved', async () => {
+    expect(specProblems(features, spec('full', FULL))).toEqual([])
+    expect(designNotes(spec('full', FULL))).toEqual([])
+  })
+
+  test('a full spec is refused for a missing, empty or reasonless part, a required part left out, or an undrawn flow', async () => {
+    expect(designProblems(spec('full', design({ Architecture: ARCH, Behaviour: FLOW }, ['Glossary'])))).toEqual(['a full spec\'s Design section needs a "### Glossary" part'])
+    expect(designProblems(spec('full', design({ Architecture: ARCH, Behaviour: FLOW, Interfaces: '' })))).toEqual(['the Design section\'s "Interfaces" part is empty'])
+    expect(designProblems(spec('full', design({ Architecture: ARCH, Behaviour: FLOW, Screens: 'None.' })))).toEqual([
+      'the Design section\'s "Screens" part is left out without a reason: write "None: <why>"',
+    ])
+    expect(designProblems(spec('full', design({ Architecture: ARCH, Behaviour: FLOW, Approaches: 'None: only one way.' })))).toEqual([
+      'a full spec cannot leave out the Design section\'s "Approaches" part',
+    ])
+    expect(designProblems(spec('full', design({ Architecture: ARCH, Behaviour: 'The request opens, then closes.' })))).toEqual([
+      'the Design section\'s "Behaviour" part needs a mermaid diagram: a full spec draws its architecture and its main flow',
+    ])
+  })
+
+  test('a part that does not apply says why; a sketch in a fenced block is content', async () => {
+    const parts = { Architecture: ARCH, Behaviour: FLOW, Screens: 'None: a back-end job with no screen.', 'Data model': '```text\nuser_id  uuid  required\n```' }
+    expect(designProblems(spec('full', design(parts)))).toEqual([])
+  })
+
+  test('a standard spec may write Unchanged and draw nothing; a lite spec gives the section one line', async () => {
+    const standard = design({ Approaches: 'Fix the query.', Behaviour: 'Before: two rows. After: one.' }).replace(/Written out\./g, 'Unchanged')
+    expect(specProblems(features, spec('standard', standard))).toEqual([])
+    expect(specProblems(features, spec('lite', '## Design\nNone: renames a module.\n', '- First-reader check: not run (lite).'))).toEqual([])
+  })
+
+  test('a full spec written before the Design section existed is not refused: the dialog says it has none', async () => {
+    const older = spec('full', '', '- the paths that matter')
+    expect(specProblems(features, older)).toEqual([])
+    expect(designNotes(older)).toEqual([
+      'SPEC.md has no Design section (it was written before devloop 0.12, or the section was removed): a builder gets no architecture, data model, flows or diagrams from it.',
+      'No first-reader check is written under Notes for the reviewer: nobody new to the spec has read it for guesses.',
+    ])
+    expect(designNotes(SPEC)).toEqual([])
+  })
+
+  test('a diagram that would not draw refuses an approval at any size: unclosed, empty, or of no known kind', async () => {
+    expect(diagramProblems('a\n```mermaid\nflowchart TD\n  A --> B\n')).toEqual(['the mermaid diagram at line 2 of SPEC.md is never closed: end it with a fence line'])
+    expect(diagramProblems('```mermaid\n\n%% nothing\n```\n')).toEqual(['the mermaid diagram at line 1 of SPEC.md is empty'])
+    expect(diagramProblems('```mermaid\nflowchat TD\n  A --> B\n```\n')[0]).toMatch(/^the mermaid diagram at line 1 of SPEC\.md opens with "flowchat", which is no kind of diagram mermaid draws/)
+    expect(specProblems(features, spec('lite', '## Design\nNone: tiny.\n```mermaid\ngraf\n```\n', '- First-reader check: not run (lite).'))).toHaveLength(1)
+  })
+
+  test('a diagram may open with comments, a settings block or a tilde fence', async () => {
+    expect(diagramProblems('~~~mermaid\n%% the flow\n---\ntitle: Flow\n---\nsequenceDiagram\n  A->>B: hi\n~~~\n')).toEqual([])
+    expect(diagramProblems('````mermaid\nerDiagram\n  A ||--o{ B : has\n```\n````\n')).toEqual([])
+  })
+
+  test('a heading inside a fenced block does not end a part', async () => {
+    const parts = { Architecture: ARCH, Behaviour: FLOW, Interfaces: 'The route.\n```markdown\n## Not a section\n### Not a part\n```' }
+    expect(designProblems(spec('full', design(parts)))).toEqual([])
+  })
+
+  test('assumptions are read whole across lines, ranked or not, and never from a fenced block', async () => {
+    const text = 'Reset links last an hour. [ASSUMED high: support accepts\n  reset spam for now] and [ASSUMED low: the page title]\n[assumed: nobody] \n```text\n[ASSUMED high: in a sketch]\n```\n'
+    expect(assumptionsOf(text)).toEqual([
+      { impact: 'high', text: 'support accepts reset spam for now' },
+      { impact: 'low', text: 'the page title' },
+      { impact: null, text: 'nobody' },
+    ])
+    expect(designNotes(spec('full', FULL, `- First-reader check: 1 guess.\n${text}`))).toEqual([
+      'Assumptions the spec makes (3): high impact: "support accepts reset spam for now"; low: 1; unranked: 1.',
+    ])
+  })
+
+  test('the template\'s first-reader line refuses an approval until the check is written down', async () => {
+    expect(designProblems(spec('full', FULL, FIRST_READER_LINE))).toEqual([
+      'Notes for the reviewer still holds the template\'s first-reader line: run the first-reader check (the devloop:spec-reader agent) and write down what it asked and how each question was settled',
+    ])
+  })
+})
+
