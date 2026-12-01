@@ -36,7 +36,10 @@ change what gets built or whether a check passes. Look in particular for:
 - a number left open: a limit, a time-out, a size, a count;
 - a term used with two meanings, or not in the Glossary when it should be;
 - a constraint that two parts of the spec cannot both meet;
-- an `[ASSUMED …]` marker ranked lower than the harm a wrong guess would do.
+- an `[ASSUMED …]` marker ranked lower than the harm a wrong guess would do;
+- a library, tool or version the Design or the tests rely on with no row
+  under `## Stack`, or a version the spec gives two different ways;
+- a do or don't under `## Stack` that the Design then contradicts.
 
 Leave out what is not a guess:
 

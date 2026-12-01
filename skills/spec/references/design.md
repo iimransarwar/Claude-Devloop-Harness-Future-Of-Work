@@ -30,6 +30,21 @@ complexity, new dependencies) and what it risks. End with the one the person
 picked and one line on why each other lost. An option nobody would choose is
 not an option: leave it out.
 
+Weigh each against these warning signs, and name the one that applies:
+building your own where a proven piece exists (authentication, cryptography,
+a parser, a scheduler); a new service, queue, cache or datastore before the
+load calls for one; optimising before a measurement says where the time
+goes; a new dependency for what the repository or the standard library
+already does; complexity the change does not need now; versions that do not
+work together.
+
+Count in each cost how well the builder, an agent working from this spec
+alone, can build it and prove it: whether it follows patterns the repository
+already uses, how much it generates or hides (code generation, heavy
+configuration, behaviour wired up by convention), and whether a mistake
+shows as a clear error a check can catch. When two approaches are close,
+the one whose behaviour a check that fails now can pin down wins.
+
 ### Architecture
 The parts the change adds or touches, and what each one is responsible for.
 Mark which parts are new, which change and which are only used. Say where the

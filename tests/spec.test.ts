@@ -6,7 +6,7 @@ import { judgeCommand, judgeEdit, removedTests, whereOf } from '../hooks/rules'
 import { parse as parseIn } from '../hooks/shell'
 import {
   assumptionsOf, coveredBy, criteriaOf, DESIGN_PARTS, designNotes, designProblems, diagramProblems, fingerprintInput, FIRST_READER_LINE, missingDeps, parseFeatures,
-  readyFeatures, sizeOf, specProblems, unmappedCriteria,
+  readyFeatures, sizeOf, specProblems, stackProblems, unmappedCriteria,
 } from '../hooks/spec'
 import { FRESH } from '../hooks/state'
 import { FEATURES, spec as specTemplate } from '../hooks/templates'
@@ -90,6 +90,7 @@ describe('the SPEC.md template and the devloop:spec skill (spec-interview note, 
       .replace('(What should be true for the user when this is done, in two or three sentences.)', 'A user who forgot a password can set a new one.')
       .replace(/^- \(.*\)$/gm, '- one line')
       .replace('1. (criterion)', '1. A reset request sends one email.\n2. The email reads clearly (checked by a person).')
+      .replace(/## Stack\n[\s\S]*?(?=## Constraints)/, '## Stack\nNone: no dependency is added, pinned or upgraded.\n\n')
       .replace(/## Design\n[\s\S]*?(?=## Risks and assumptions)/, '## Design\nNone: a lite change, for the test.\n\n')
       .replace(FIRST_READER_LINE, '- First-reader check: not run (lite).')
   const features = list([{ id: 'reset-email', description: 'one email', check: 'npm test -- reset', criteria: [1] }])
@@ -98,7 +99,7 @@ describe('the SPEC.md template and the devloop:spec skill (spec-interview note, 
     const text = specTemplate('reset')
     expect(text).toMatch(/^# reset\nKind: .* · Size: .*\nRelated specs: /)
     expect(text.match(/^## .*$/gm)).toEqual([
-      '## Intent', '## Context', '## Constraints', '## Out of scope', '## Acceptance criteria', '## Design', '## Risks and assumptions', '## Notes for the reviewer',
+      '## Intent', '## Context', '## Stack', '## Constraints', '## Out of scope', '## Acceptance criteria', '## Design', '## Risks and assumptions', '## Notes for the reviewer',
     ])
     expect(text.match(/^### .*$/gm)).toEqual(DESIGN_PARTS.map(part => `### ${part.heading}`))
     expect(specProblems(FEATURES, text)[0]).toMatch(/template's placeholder/)
@@ -107,6 +108,7 @@ describe('the SPEC.md template and the devloop:spec skill (spec-interview note, 
     expect(problems).toContain('the Design section still holds the template\'s instructions: replace them with the design (full or standard), or the whole section with one line, "None: <why>" (lite)')
     expect(problems).toContain('the Design section\'s "Behaviour" part still holds the template\'s text')
     expect(problems.some(one => /first-reader line/.test(one))).toBe(true)
+    expect(problems.some(one => /the Stack section still holds the template's row/.test(one))).toBe(true)
     // The template's own words about assumptions are not an assumption.
     expect(assumptionsOf(text)).toEqual([])
   })
@@ -340,6 +342,37 @@ describe('the Design section, diagrams and assumptions (0.12)', () => {
     expect(designProblems(spec('full', FULL, FIRST_READER_LINE))).toEqual([
       'Notes for the reviewer still holds the template\'s first-reader line: run the first-reader check (the devloop:spec-reader agent) and write down what it asked and how each question was settled',
     ])
+  })
+})
+
+describe('the Stack section: every dependency checked on the web, with its source and the date', () => {
+  const stack = (body: string): string => `# x\n\n## Intent\nA.\n\n## Stack\n${body}\n\n## Constraints\n- none\n`
+  const HEAD = '| Dependency | Version | Latest stable | Advisories | Works with | Support | Decision | Sources, checked |\n|---|---|---|---|---|---|---|---|'
+
+  test('a row with a link and the date it was checked passes; None with a reason passes; a spec with no Stack section (older) passes', () => {
+    expect(stackProblems(stack(`${HEAD}\n| zod | 3.23.8 | 3.23.8 (2024-05-02) | none (osv.dev) | TypeScript 4.5 and later | maintained | kept | https://github.com/colinhacks/zod/releases, https://osv.dev/list?q=zod 2026-12-01 |`))).toEqual([])
+    expect(stackProblems(stack('None: no dependency is added, pinned or upgraded.'))).toEqual([])
+    expect(stackProblems('# x\n\n## Intent\nA.\n')).toEqual([])
+  })
+
+  test('a row without a source, or without the date it was checked, is refused by name', () => {
+    expect(stackProblems(stack(`${HEAD}\n| zod | 3.23.8 | 3.23.8 | none | TS 4.5+ | maintained | kept | from memory |`))).toEqual([
+      'the Stack row for "zod" cites no source: link the page each fact came from',
+      'the Stack row for "zod" gives no date it was checked (YYYY-MM-DD)',
+    ])
+  })
+
+  test('the template\'s row left in, or a Stack section with neither rows nor None, is refused', () => {
+    const template = specTemplate('x')
+    expect(stackProblems(template)[0]).toMatch(/^the Stack section still holds the template's row/)
+    expect(stackProblems(stack('Some words, no table.'))).toEqual(['the Stack section lists no dependency: give a row for each one the change adds, pins, upgrades or newly relies on, or one line, "None: <why>"'])
+  })
+
+  test('the template\'s do and don\'t line left under filled rows is refused', () => {
+    const row = '| zod | 3.23.8 | 3.23.8 | none | TS 4.5+ | maintained | kept | https://osv.dev 2026-12-01 |'
+    const doLine = specTemplate('x').split('\n').find(line => line.startsWith('- (name): do'))!
+    expect(stackProblems(stack(`${HEAD}\n${row}\n\n${doLine}`))).toEqual(['the Stack section\'s do and don\'t line still holds the template\'s text: for each dependency, the recommended way and what its documentation warns against, with the link'])
+    expect(stackProblems(stack(`${HEAD}\n${row}\n\n- zod: do parse at the edge with safeParse; don't trust unparsed input (https://zod.dev)`))).toEqual([])
   })
 })
 

@@ -121,6 +121,7 @@ export function specProblems(featuresText: string, specText: string): string[] {
     out.push(`SPEC.md still has ${open} [NEEDS CLARIFICATION] marker${open === 1 ? '' : 's'}: answer each question in the spec first`)
   }
   out.push(...designProblems(specText))
+  out.push(...stackProblems(specText))
 
   return out
 }
@@ -328,6 +329,65 @@ export const DESIGN_PARTS: readonly DesignPart[] = [
 export const DESIGN_INTRO = '(How this will be built, for a builder who has only this folder. Full: fill every part below. Standard: fill the parts this change touches and write "Unchanged" under the others. Lite: replace the whole section, parts and all, with one line: "None: <why>". Diagrams are mermaid blocks; keep each one small enough to take in at a glance.)'
 
 /** The line the template writes under `## Notes for the reviewer` for the first-reader check. */
+/** The Stack section's instructions, as the template writes them. */
+export const STACK_INTRO = 'Each dependency this change adds, pins, upgrades or newly relies on (a library, framework, runtime, build or test tool, CI action, image, service SDK), checked on the web in this session, never from memory, as references/stack.md in the devloop:spec skill says; or the whole section as one line: "None: <why>". What might fail later goes under Risks and assumptions, the trade-offs between choices under Approaches.'
+
+/** The template's example row of the Stack table: approval is refused while it is left in. */
+export const STACK_ROW = '| (name) | (the version the change uses) | (latest stable, and its date) | (none, or each advisory ID and the version that fixes it) | (what it meets, and the ranges it supports) | (maintained, deprecated, or end of life and when) | (kept, changed, and who decided) | (the links read, YYYY-MM-DD) |'
+
+/** The template's do-and-don't line of the Stack section: approval is refused while it is left in. */
+export const STACK_DO_LINE = '- (name): do (the recommended way to do what this change does); don\'t (what its documentation warns against) (link)'
+
+/** The Stack section as the template writes it. */
+export const STACK_SECTION = [
+  STACK_INTRO,
+  '',
+  '| Dependency | Version | Latest stable | Advisories | Works with | Support | Decision | Sources, checked |',
+  '|---|---|---|---|---|---|---|---|',
+  STACK_ROW,
+  '',
+  'Do and don\'t, for these versions, from each one\'s own documentation:',
+  STACK_DO_LINE,
+].join('\n')
+
+/**
+ * The Stack section's problems (approval refuses each): the template's row
+ * left in, a section with neither rows nor "None: <why>", and each row that
+ * links no source or gives no date it was checked. A spec with no Stack
+ * section (written before 0.14.2) has none.
+ */
+export function stackProblems(specText: string): string[] {
+  const section = sectionOf(linesOf(specText), 'Stack')
+  if (section === null) {
+    return []
+  }
+  if (holds(specText, STACK_ROW)) {
+    return ['the Stack section still holds the template\'s row: one row per dependency the change adds, pins, upgrades or newly relies on, checked on the web, or one line, "None: <why>"']
+  }
+  const texts = section.filter(line => !line.isFenced).map(line => line.text.trim())
+  if (texts.some(text => /^none\b\s*:\s*\S/i.test(text))) {
+    return []
+  }
+  const doLine = holds(specText, STACK_DO_LINE) ? ['the Stack section\'s do and don\'t line still holds the template\'s text: for each dependency, the recommended way and what its documentation warns against, with the link'] : []
+  // The table's rows: every line in a table but its header (the line above the |---| separator) and the separator.
+  const rows = texts.filter((text, i) => text.startsWith('|') && !/^\|[\s:|-]+\|?$/.test(text) && !/^\|[\s:|-]+\|?$/.test(texts[i + 1] ?? ''))
+  if (rows.length === 0) {
+    return ['the Stack section lists no dependency: give a row for each one the change adds, pins, upgrades or newly relies on, or one line, "None: <why>"', ...doLine]
+  }
+  const out: string[] = [...doLine]
+  for (const row of rows) {
+    const name = row.split('|')[1]?.trim() || '(unnamed)'
+    if (!/https?:\/\/\S+/.test(row)) {
+      out.push(`the Stack row for "${name}" cites no source: link the page each fact came from`)
+    }
+    if (!/\b\d{4}-\d{2}-\d{2}\b/.test(row)) {
+      out.push(`the Stack row for "${name}" gives no date it was checked (YYYY-MM-DD)`)
+    }
+  }
+
+  return out
+}
+
 export const FIRST_READER_LINE = '- First-reader check: (what a reader new to this spec still had to guess, and how each guess was settled)'
 
 /** The words that open a diagram of each kind mermaid draws. */

@@ -28,6 +28,8 @@ It lists criteria no feature covers, and shows the person every
 `[ASSUMED …]` guess before they approve.
 
 Read these when you reach them:
+- `references/stack.md` at step 3: how to check each dependency on the web,
+  when to push back, and where the findings, risks and trade-offs go.
 - `references/questions.md` at step 4: the questions for each kind and size
   of work, and how to tell a fact from a decision.
 - `references/design.md` at step 6, before you write the Design section:
@@ -72,9 +74,17 @@ Read these when you reach them:
    test that way with `Bash` and check it passes. When the work depends on
    something outside the repository (another system's API, a standard, a
    library's current version), look it up and note where the answer came
-   from. Write what you found under `## Context`. From here on, sort
-   everything into facts (the code or a document says so: state them, do
-   not ask) and decisions (only the person can make them: ask).
+   from. Then check the stack, as `references/stack.md` says: for each
+   dependency the change adds, pins, upgrades or newly relies on, the latest
+   stable version, known vulnerabilities, what it must work with, how long
+   it is supported, and its do's and don'ts, each looked up on the web
+   (`WebSearch`, `WebFetch`) or in the registry, never from memory. Push
+   back on a weak choice with the evidence before you go on. Write the
+   result under `## Stack`, and what you found about the code under
+   `## Context`.
+   From here on, sort everything into facts (the code or a document says
+   so: state them, do not ask) and decisions (only the person can make
+   them: ask).
 
 4. **Choose the kind and size, then confirm it with one question**
    (`AskUserQuestion` where the session has it):
@@ -224,6 +234,9 @@ Read these when you reach them:
       If the session can draw mermaid (a preview, an artifact, a mermaid
       command), draw each one once to be sure;
     - the names in the diagrams, the Interfaces and the tests agree;
+    - every `## Stack` row links its sources and gives the date checked, its
+      do's and don'ts are written, and each weak choice the person kept is
+      under Risks and assumptions;
     - no `[NEEDS CLARIFICATION: …]` marker is left, unless the person chose
       to leave it for now (approval stays refused while one remains).
 
