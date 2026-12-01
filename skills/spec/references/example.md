@@ -32,6 +32,10 @@ link, and asking for one does not reveal whether an address has an account.
   helper in tests/helpers/app.ts. One test file runs with
   `npm test -- tests/password-reset.test.ts`.
 
+## Stack
+None: the reset reuses the hashing, mail and token code the service already
+has (Context); no dependency is added, pinned or upgraded.
+
 ## Constraints
 - The reset link must not show whether an address has an account (same page
   and the same answer time for a known and an unknown address).

@@ -209,13 +209,21 @@ small-fix --/devloop spec--> spec --/devloop approve (person)--> build --> revie
   it asks, and it stops asking once the outcome, the edges, the limits, the
   proof and the existing system are settled. It puts two or three ways to
   build the change to you with its pick before it writes the design. It
-  writes the spec (kind and size, related specs, intent, context,
+  writes the spec (kind and size, related specs, intent, context, stack,
   constraints, out of scope, numbered yes-or-no criteria, a Design section,
   risks), turns every criterion into a feature check, writes the tests and
   confirms each check fails for the right reason. A criterion only a person
   can judge is marked `(checked by a person)`; an unanswered one stays a
   `[NEEDS CLARIFICATION]` marker; a guess the agent made for you is marked
-  `[ASSUMED high: …]` (or medium, or low) where it is made. Before it hands
+  `[ASSUMED high: …]` (or medium, or low) where it is made. At the start it
+  checks the stack: for each dependency the change adds, pins, upgrades or
+  newly relies on, it looks up on the web (never from memory) the latest
+  stable version, known vulnerabilities, what it must work with, its support
+  and end-of-life dates, and its do's and don'ts, and pushes back on you with
+  the evidence when a choice is behind, vulnerable, incompatible or near its
+  end. The findings go under `## Stack` (one row each, with the pages read
+  and the date checked), what might fail later under Risks, and the
+  trade-offs under Approaches. Before it hands
   the spec over, a read-only `spec-reader` agent that never saw the
   conversation reads the folder as the builder and lists, ranked, every
   place it would have to guess; the agent settles each and writes the count
@@ -236,7 +244,9 @@ small-fix --/devloop spec--> spec --/devloop approve (person)--> build --> revie
   unfinished: the template's placeholder (including the Design section's
   instructions and parts, and the first-reader line), duplicate feature ids,
   a feature without a `check`, a dependency on no feature, a
-  `[NEEDS CLARIFICATION]` marker left in SPEC.md, or a mermaid diagram that is
+  `[NEEDS CLARIFICATION]` marker left in SPEC.md, a `## Stack` row with no
+  source link or no date checked (or the template's row or do-and-don't line
+  left in), or a mermaid diagram that is
   unclosed, empty or opens with no kind of diagram mermaid draws. A full spec
   is also refused while a Design part is missing, empty or `None` with no
   reason; while Approaches, Architecture or Behaviour is left out; or while

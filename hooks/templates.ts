@@ -3,7 +3,7 @@
 
 import type { Phase } from '../types'
 import type { Strictness } from './setup'
-import { DESIGN_INTRO, DESIGN_PARTS, FIRST_READER_LINE } from './spec'
+import { DESIGN_INTRO, DESIGN_PARTS, FIRST_READER_LINE, STACK_SECTION } from './spec'
 
 /**
  * The devloop.json setup writes: only what a person is likely to
@@ -74,6 +74,9 @@ Related specs: (the earlier specs this one draws on, or none)
 
 ## Context
 - (the files, modules and patterns that matter, found by reading the code)
+
+## Stack
+${STACK_SECTION}
 
 ## Constraints
 - (what the change must respect: compatibility, performance, security, data)
