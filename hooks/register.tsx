@@ -65,7 +65,7 @@ import {
   matchesAny, maybeWrittenByReading, namedPlacesByReading, NEVER_LIFTED, place, relative, shipLookups, shipsOf, strictest, whereOf, writtenPaths, writtenPathsByReading, writesOpenPath,
 } from './rules'
 import type { Placed, Refusal, Where } from './rules'
-import { judgeShipping } from './ship'
+import { judgeShipping, shipsFromHere } from './ship'
 import { computeMetrics, metricsLines } from './report'
 import type { ChangeRecord, Defect, GroundingSession } from './report'
 import { missingDeps } from './spec'
@@ -979,7 +979,8 @@ async function checkShipped($: Engine, at: Place, text: string, actor: Actor, is
   }
   const { snap, policy } = found
   const judging = policy.cfg
-  const shipped = shipsOf(text).filter(one => one.kind !== 'merge' || isOnDefault(one, snap.branch, judging.defaultBranch))
+  // What it shipped from this repository: a push from another repository's folder is not this gate's (0.11.4).
+  const shipped = (await shipsFromHere($, at, text)).filter(one => one.kind !== 'merge' || isOnDefault(one, snap.branch, judging.defaultBranch))
   if (shipped.length === 0) {
     return null
   }
@@ -1734,7 +1735,7 @@ export const register: Register = on => {
       if (isOptedIn && !isReviewer && !isEval && isShell && ran.deny === undefined && shipsOf(shellText).length > 0) {
         shippedNote = await checkShipped($, at, shellText, actorOfCall(e.agentId, false, false), ran.isError !== true, e.tool === 'Bash' && e.run_in_background === true).catch(() => null)
         // A pull request created or pushed to: the harness follows it up itself, through gh, with no turn spent waiting (D2).
-        if (e.agentId === undefined && ran.isError !== true && shipsOf(shellText).some(one => one.kind === 'push' || one.kind === 'pr-create' || one.kind === 'pr-ready')) {
+        if (e.agentId === undefined && ran.isError !== true && (await shipsFromHere($, at, shellText).catch(() => [])).some(one => one.kind === 'push' || one.kind === 'pr-create' || one.kind === 'pr-ready')) {
           await watchAfterShip($, at, cfg).catch(() => undefined)
         }
       }

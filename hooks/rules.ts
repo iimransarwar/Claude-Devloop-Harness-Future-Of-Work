@@ -1084,6 +1084,63 @@ export function shipsOf(command: string): ShipIntent[] {
   return unionBy(readings(command).flatMap(segments => shipsBySegment(segments).filter((one): one is ShipIntent => one !== null)), one => JSON.stringify(one))
 }
 
+/** A ship intent and the folder its part of the line runs in, placed from `where`; null where that cannot be told. */
+export type ShipAt = { intent: ShipIntent; folder: string | null }
+
+/** Words that point git at a repository other than the folder it runs in: where the line runs then says nothing. */
+const GIT_POINTED = /\bGIT_DIR\b|\bGIT_WORK_TREE\b|\bGIT_COMMON_DIR\b|--git-dir\b|--work-tree\b/
+
+/** The folder a part of a line runs in, placed from `where`; null for a `cd` that could not be followed, or a `~` with no home to place it. */
+function runsIn(cwd: string | null, where: Where): string | null {
+  if (cwd === null) {
+    return null
+  }
+  if (cwd === '~' || cwd.startsWith('~/')) {
+    return where.home === null ? null : normalize(`${where.home}${cwd.slice(1)}`)
+  }
+
+  return cwd.startsWith('~') ? null : place('.', cwd, where).abs
+}
+
+/**
+ * What a line ships, each push, merge, release or pull request with the
+ * folder its part of the line runs in, as the line's `cd`, `pushd` and
+ * `git -C` moved it (both readings, BB1). The folder is null where it cannot
+ * be told: a move the reading could not follow, code past the nesting it
+ * follows, or a line that points git elsewhere through its own directory or
+ * work tree (`--git-dir`, `GIT_DIR`, `--work-tree`, `GIT_WORK_TREE`).
+ */
+export function shipsAt(command: string, where: Where): ShipAt[] {
+  const isPointed = GIT_POINTED.test(command)
+
+  // Read with the environment's home and variables, so a `cd ~/other` or `cd "$HOME/other"` is followed.
+  return unionBy(readings(command, '.', envOf(where)).flatMap(segments => {
+    const ships = shipsBySegment(segments)
+
+    return segments.flatMap((segment, i): ShipAt[] => {
+      const intent = ships[i]
+      if (intent === null || intent === undefined) {
+        return []
+      }
+      const folder = isPointed || segment.isBeyondDepth === true ? null : runsIn(segment.cwd, where)
+
+      return [{ intent, folder }]
+    })
+  }), one => JSON.stringify(one))
+}
+
+/**
+ * What a line ships from the repository the gate watches (`where.root`):
+ * every intent but those made from a folder `isElsewhere` says holds another
+ * repository. An intent whose folder cannot be told stays. Only the gate
+ * asks this (`judgeShipping`, the check after a push, the command line's
+ * judge): the rules that forbid shipping anywhere (a feature check, the
+ * reviewer, an eval) keep `shipsOf`.
+ */
+export function shipsHere(command: string, where: Where, isElsewhere: (folder: string) => boolean): ShipIntent[] {
+  return unionBy(shipsAt(command, where).filter(one => one.folder === null || !isElsewhere(one.folder)).map(one => one.intent), one => JSON.stringify(one))
+}
+
 /**
  * Whether a line that ran without error and passed the gate closes the
  * change for the review cap (Z1; the fourteenth round, CC-F7): it is a push

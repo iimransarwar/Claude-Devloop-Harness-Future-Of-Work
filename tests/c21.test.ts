@@ -5,11 +5,12 @@ import { ablationEffect, countedResults } from '../hooks/evalplan'
 import type { TaskResult } from '../hooks/evalplan'
 import { digest } from '../hooks/output'
 import { syncedRegressions } from '../hooks/regress'
-import { judgeCommand, shipAlone, shipsOf, whereOf } from '../hooks/rules'
+import { judgeCommand, shipAlone, shipsAt, shipsHere, shipsOf, whereOf } from '../hooks/rules'
+import { otherRepositories, readCommonDirs } from '../hooks/scripts'
 import { FRESH } from '../hooks/state'
 import { editedText } from '../hooks/weaken'
 import type { Loop } from '../types'
-import { bash, change, CONFIG, devloop, edit, start, stop, world } from './world'
+import { bash, change, CONFIG, devloop, edit, ledgerOf, start, stop, world } from './world'
 import type { Dollar, World } from './world'
 
 // Phase C2.1: the fifth review's findings (docs/reviews/phase-c2.md), the
@@ -355,6 +356,93 @@ describe('F11. the change report lists only this change\'s review verdicts', () 
     const text = await devloop($, 'report')
     expect(text).not.toMatch(/Reviewed by/)
     expect(text).toMatch(/no independent review ran on this change/)
+  })
+})
+
+// ---------------------------------------------------------------- F10, 0.11.4: a push made in another repository is not this gate's
+
+describe('F10, 0.11.4: the gate and the check after a push judge only what ships from this repository', () => {
+  const OTHER = '/srv/other'
+  /** A session with a change no check has verified, in a turn. */
+  const unverified = async ($: Dollar, w: World): Promise<void> => {
+    await start($)
+    await edit($, '/repo/src/a.ts')
+    change(w, 'src/a.ts')
+    await $.turn.start({ turnId: 'turn-f10' } as never)
+  }
+  const said = async ($: Dollar, command: string): Promise<string> => ((await bash($, command)).context ?? []).join('\n')
+  /** The audit trail's shipped-ungated events, wherever the harness keeps its audit files. */
+  const shippedEvents = (w: World): number =>
+    Object.keys(w.files).filter(path => /\/audit\/\d{6}\.jsonl$/.test(path))
+      .flatMap(file => (w.files[file] ?? '').split('\n').filter(line => line.includes('"shipped-ungated"'))).length
+
+  test('pure: each ship with the folder it runs in; a move not followed, or git pointed elsewhere, leaves it untold', async () => {
+    const where = whereOf('/repo', '/repo', { home: '/home/u' })
+    const folders = (line: string) => shipsAt(line, where).map(one => one.folder)
+    expect(folders('git push -u origin feature')).toEqual(['/repo'])
+    expect(folders(`cd ${OTHER} && git push -u origin feature`)).toEqual([OTHER])
+    expect(folders('git -C ../other push')).toEqual(['/other'])
+    expect(folders('cd ~/work/other && git push')).toEqual(['/home/u/work/other'])
+    expect(folders('cd "$WORKDIR" && git push')).toEqual([null])
+    expect(folders(`cd ${OTHER} && GIT_DIR=/repo/.git git push`)).toEqual([null])
+    expect(folders(`cd ${OTHER} && git --git-dir=/repo/.git push`)).toEqual([null])
+    expect(folders(`(cd ${OTHER} && git push) && git push`)).toEqual([OTHER, '/repo'])
+    expect(shipsAt(`cd ${OTHER} && gh pr create --fill`, where).map(one => one.intent.kind)).toEqual(['pr-create'])
+    expect(shipsHere(`cd ${OTHER} && git push`, where, folder => folder === OTHER)).toEqual([])
+    expect(shipsHere(`cd ${OTHER} && git push; cd /repo && git push`, where, folder => folder === OTHER)).toHaveLength(1)
+    expect(shipsHere('cd "$WORKDIR" && git push', where, () => true)).toHaveLength(1)
+    // A feature check, the reviewer and an eval still read every ship, wherever it is made.
+    expect(shipsOf(`cd ${OTHER} && git push`)).toHaveLength(1)
+  })
+
+  test('pure: another repository is one git names a different common directory for, or none; nothing when the root\'s own is not known', async () => {
+    const common = readCommonDirs('/repo\t/repo/.git\n/a\t/a/.git\n/wt\t/repo/.git\n/plain\t\n')
+    expect(otherRepositories('/repo', ['/a', '/wt', '/plain', '/unlisted'], common)).toEqual(new Set(['/a', '/plain']))
+    expect(otherRepositories('/repo', ['/a'], readCommonDirs('/repo\t\n/a\t/a/.git\n'))).toEqual(new Set())
+  })
+
+  test('observe mode: a push from another repository on an unverified tree brings no shipped warning, toast or audit; the guard that names it still records it', async ($, on) => {
+    const w = world(on, { ...CONFIG, mode: 'observe' })
+    w.files[`${OTHER}/README.md`] = 'another repository'
+    w.outputs['#common-dirs'] = `/repo\t/repo/.git\n${OTHER}\t${OTHER}/.git\n`
+    await unverified($, w)
+    expect(await said($, `cd ${OTHER} && git push -u origin feature`)).not.toMatch(/shipped work/)
+    expect(await said($, `git -C ${OTHER} push -u origin feature`)).not.toMatch(/shipped work/)
+    expect(w.scripts).toContain('common-dirs')
+    expect(w.toasts.join(' ')).not.toMatch(/WORK WAS SHIPPED/)
+    expect(shippedEvents(w)).toBe(0)
+    expect(ledgerOf(w).some(one => one.kind === 'shipped-ungated')).toBe(false)
+    // Rule F10 still names the push from outside the repository: recorded, not refused, in observe mode.
+    expect(ledgerOf(w).map(one => `${one.kind}:${one.key}`)).toContain('guard-observe:gate')
+    // A push from inside the repository on the same tree is still caught.
+    expect(await said($, 'git push -u origin feature')).toMatch(/you just shipped work the gate had not passed/)
+  })
+
+  test('a push from a worktree of this repository outside its root is still judged', async ($, on) => {
+    const w = world(on, { ...CONFIG, mode: 'observe' })
+    w.files['/srv/wt/README.md'] = 'a linked worktree'
+    w.outputs['#common-dirs'] = '/repo\t/repo/.git\n/srv/wt\t/repo/.git\n'
+    await unverified($, w)
+    expect(await said($, 'cd /srv/wt && git push -u origin feature')).toMatch(/you just shipped work the gate had not passed/)
+  })
+
+  test('a folder that is not there, one git cannot place the root beside, or a link back into the repository is still judged', async ($, on) => {
+    const w = world(on, { ...CONFIG, mode: 'observe' })
+    w.links['/srv/link'] = '/repo'
+    w.files['/srv/known/README.md'] = 'another repository'
+    w.outputs['#common-dirs'] = '/repo\t\n/srv/known\t/srv/known/.git\n'
+    await unverified($, w)
+    expect(await said($, 'cd /srv/missing && git push -u origin feature')).toMatch(/you just shipped work the gate had not passed/)
+    expect(await said($, 'cd /srv/link && git push -u origin feature')).toMatch(/you just shipped work the gate had not passed/)
+    expect(await said($, 'cd /srv/known && git push -u origin feature')).toMatch(/you just shipped work the gate had not passed/)
+  })
+
+  test('enforce mode is unchanged: a push from another repository is still refused before it runs (F10)', async ($, on) => {
+    const w = world(on)
+    w.files[`${OTHER}/README.md`] = 'another repository'
+    w.outputs['#common-dirs'] = `/repo\t/repo/.git\n${OTHER}\t${OTHER}/.git\n`
+    await start($)
+    expect((await bash($, `cd ${OTHER} && git push -u origin feature`)).deny).toMatch(/can judge only this repository/)
   })
 })
 

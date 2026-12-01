@@ -435,3 +435,43 @@ case "$common" in
   *) echo "$common" ;;
 esac
 `
+
+// ---------------------------------------------------------------- which repository a folder holds (0.11.4)
+
+/**
+ * Each folder's git common directory, links followed: one line per folder,
+ * the folder, a tab, and the directory (empty where git finds no repository
+ * there). The same for every worktree of one repository, so it tells whether
+ * a folder outside the root holds this repository or another.
+ */
+export const COMMON_DIRS = `
+# devloop:common-dirs
+for folder in "$@"; do
+  common=
+  if dir=$(git -C "$folder" rev-parse --path-format=absolute --git-common-dir 2>/dev/null) && [ -n "$dir" ]; then
+    common=$(cd "$dir" 2>/dev/null && pwd -P) || common=$dir
+  fi
+  printf '%s\t%s\n' "$folder" "$common"
+done
+`
+
+/** What `COMMON_DIRS` printed, by folder. */
+export function readCommonDirs(out: string): Map<string, string> {
+  return new Map(out.split('\n').filter(line => line.includes('\t')).map(line => [line.slice(0, line.indexOf('\t')), line.slice(line.indexOf('\t') + 1).trim()] as const))
+}
+
+/**
+ * Of the folders outside the root, those that hold another repository (or
+ * none): git named a common directory for the root and a different one, or
+ * none, for the folder. None at all where git could not name the root's own.
+ */
+export function otherRepositories(root: string, outside: readonly string[], common: ReadonlyMap<string, string>): Set<string> {
+  const own = common.get(root) ?? ''
+
+  return new Set(own === '' ? [] : outside.filter(folder => {
+    const theirs = common.get(folder)
+
+    return theirs !== undefined && theirs !== own
+  }))
+}
+
