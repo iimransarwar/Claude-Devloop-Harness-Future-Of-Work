@@ -433,7 +433,15 @@ it are fine. A push from outside the repository, one
 through a `-c alias.*=` alias or another git directory, and a push of a branch
 other than the one checked out are refused. After any shipping command, error
 or not, the gate is judged again, and work it had not passed is reported to
-you loudly (detection, not prevention). What the tripwire knowingly lets through is listed in
+you loudly (detection, not prevention). The gate and that check judge only
+what ships from this repository: a push or pull request made in a folder git
+places in another repository (links followed; a worktree of this repository
+still counts as this one) is not judged against this tree, and starts no CI
+follow-up here. A folder the line moves to that cannot be followed, one not
+there yet, or a line that points git elsewhere (`GIT_DIR`, `--git-dir`,
+`--work-tree`) is still judged as this repository's. Such a push is still
+refused before it runs, as above; in observe mode it is recorded, not
+reported as unverified work. What the tripwire knowingly lets through is listed in
 [docs/RESIDUAL-RISK.md](RESIDUAL-RISK.md).
 
 **Content rules** (`rules` in devloop.json) are checked against the lines an
