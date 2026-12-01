@@ -205,7 +205,10 @@ export type BackgroundRun = { tree: string | null; startedAt: number }
 
 /** Everything the loop knows about the change in progress, per repository. */
 /** A kind of work devloop recognises (hooks/modes.ts). */
-export type WorkMode = 'small-fix' | 'bug-fix' | 'feature' | 'spec' | 'refactor' | 'hotfix' | 'deps' | 'migration' | 'docs' | 'spike' | 'release' | 'reverse' | 'audit' | 'quick' | 'thorough'
+/** The person's mode: how much time devloop spends on the work. */
+export type Depth = 'light' | 'standard' | 'thorough'
+
+export type WorkMode = 'small-fix' | 'bug-fix' | 'feature' | 'spec' | 'refactor' | 'hotfix' | 'deps' | 'migration' | 'docs' | 'spike' | 'release' | 'reverse' | 'audit' | 'light' | 'thorough'
 
 /** The kind of work under way and how it was decided: kept with the loop, started over when a change closes. */
 export type Work = {
@@ -324,6 +327,12 @@ export type Loop = {
   background: Record<string, BackgroundRun>
   /** The kind of work under way (absent before work modes: small fix). */
   work?: Work
+  /**
+   * The person's mode: how much time devloop spends (0.14). Light, Standard
+   * (absent) or Thorough. Only a person sets it (setup, /devloop mode); it
+   * stays across changes and sessions, and the agent never changes it.
+   */
+  depth?: Depth
   review: {
     status: 'none' | 'running' | 'pass' | 'fail'
     round: number

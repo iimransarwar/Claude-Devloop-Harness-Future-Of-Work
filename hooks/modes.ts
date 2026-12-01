@@ -4,7 +4,7 @@
 
 import type { Config } from './config'
 import { matchesAny } from './rules'
-import type { Loop, Work, WorkMode } from '../types'
+import type { Depth, Loop, Work, WorkMode } from '../types'
 
 export type { WorkMode }
 
@@ -94,8 +94,8 @@ export const MODES: Record<WorkMode, ModeDef> = {
     label: 'Audit', summary: 'a read-only review, audit or investigation whose deliverable is a report',
     rails: 'change no files: the findings go to the person as a report (each with its evidence: file and line, observed or inferred); subagents are briefed read-only; the mode ends by itself (back to small fix) once this session changes a file',
     isRelaxing: false, floor: null, isFullTests: false, isTestLocked: false, reviewBrief: '',
-  },  quick: {
-    label: 'Quick', summary: 'just do the work: no checks at stops, no review',
+  },  light: {
+    label: 'Light', summary: 'the least time: no checks at stops, no review',
     rails: 'no checks run when Claude stops and no review rounds start; every guardrail still holds (secrets, protected files, risky commands); a push to a branch other than the default, or a pull request, is not held by the gate, while anything that lands on the default branch still needs a green gate',
     isRelaxing: true, floor: null, isFullTests: false, isTestLocked: false, reviewBrief: '',
   },
@@ -110,8 +110,12 @@ export const MODES: Record<WorkMode, ModeDef> = {
 export const MODE_NAMES = Object.keys(MODES) as WorkMode[]
 
 /** The work state of a loop that has none yet: small fix, or spec build while a spec is open. */
-export function workOf(loop: Pick<Loop, 'work' | 'phase'>): Work {
-  const base: Work = loop.work ?? { mode: 'small-fix', isPinned: false, reason: 'the default', at: 0, plan: null, declined: {}, pending: null, reproduced: null, phase: null, isStudyAllowed: false }
+export function workOf(loop: Pick<Loop, 'work' | 'phase'> & Partial<Pick<Loop, 'depth'>>): Work {
+  const stored: Work = loop.work ?? { mode: 'small-fix', isPinned: false, reason: 'the default', at: 0, plan: null, declined: {}, pending: null, reproduced: null, phase: null, isStudyAllowed: false }
+  // The person's mode (Loop.depth) joins the kind of work as a side mode; one stored by an older version is ignored.
+  const kinds = (stored.also ?? []).filter(one => !isDepth(one))
+  const depth = loop.depth ?? 'standard'
+  const base: Work = { ...stored, also: depth === 'standard' ? kinds : [...kinds, depth] }
 
   return loop.phase !== 'idle' && base.mode !== 'spec' ? { ...base, mode: 'spec', reason: 'a devloop spec is open', pending: null } : base
 }
@@ -129,6 +133,10 @@ export function modesOf(work: Pick<Work, 'mode'> & Partial<Pick<Work, 'also'>> |
   if (work.mode === 'spec') {
     return (work.also ?? []).includes('thorough') ? ['spec', 'thorough'] : ['spec']
   }
+  // An audit or a reverse engineer's investigation keeps its own rails: the person's mode waits until it ends.
+  if (work.mode === 'audit' || work.mode === 'reverse') {
+    return [...new Set([work.mode, ...(work.also ?? []).filter(one => one !== 'spec' && !isDepth(one))])]
+  }
 
   return [...new Set([work.mode, ...(work.also ?? []).filter(one => one !== 'spec')])]
 }
@@ -142,21 +150,35 @@ export function hasMode(work: Pick<Work, 'mode'> & Partial<Pick<Work, 'also'>> |
 export const MAIN_ONLY: readonly WorkMode[] = ['spec', 'audit', 'reverse', 'small-fix']
 
 /**
- * How detailed the work is, beside whatever kind of work it is: Quick (no
- * checks at stops, no review) or Thorough (every test, the full review, more
- * rounds); neither is Standard, devloop's usual rails. Each is a side mode
- * only, and one replaces the other.
+ * The person's mode, how much time devloop spends (0.14): Light (no checks at
+ * stops, no review) or Thorough (every test, the full review, more rounds);
+ * neither is Standard, devloop's usual rails. It is the person's alone, kept
+ * on the loop (`Loop.depth`), and `workOf` puts it among the modes in force
+ * beside the kind of work, where that kind takes it.
  */
-export const DEPTHS: readonly WorkMode[] = ['quick', 'thorough']
+export const DEPTHS: readonly WorkMode[] = ['light', 'thorough']
 
-/** Whether a mode says how detailed the work is (`DEPTHS`). */
+/** Whether a mode is the person's mode (`DEPTHS`) rather than a kind of work. */
 export const isDepth = (mode: WorkMode): boolean => DEPTHS.includes(mode)
 
-/** The depth in force: Quick, Thorough, or Standard when neither is. */
-export function depthOf(work: Pick<Work, 'mode'> & Partial<Pick<Work, 'also'>> | null | undefined): 'quick' | 'standard' | 'thorough' {
+/** The mode in force: Light, Thorough, or Standard when neither applies. */
+export function depthOf(work: Pick<Work, 'mode'> & Partial<Pick<Work, 'also'>> | null | undefined): Depth {
   const modes = modesOf(work)
 
-  return modes.includes('quick') ? 'quick' : modes.includes('thorough') ? 'thorough' : 'standard'
+  return modes.includes('light') ? 'light' : modes.includes('thorough') ? 'thorough' : 'standard'
+}
+
+/** The kind of work alone, without the person's mode: "Bug fix + Refactor". */
+export function workLabel(work: Pick<Work, 'mode'> & Partial<Pick<Work, 'also'>>): string {
+  return modesOf(work).filter(one => !isDepth(one)).map(one => MODES[one].label).join(' + ')
+}
+
+/** A mode by name, as typed or as a menu option begins: light (quick), standard, thorough. */
+export function depthNamed(text: string): Depth | null {
+  const word = text.trim().toLowerCase().split(/[\s:(]/)[0] ?? ''
+  const names: Record<string, Depth> = { light: 'light', quick: 'light', fast: 'light', standard: 'standard', normal: 'standard', usual: 'standard', thorough: 'thorough', detailed: 'thorough', careful: 'thorough' }
+
+  return names[word] ?? null
 }
 
 /** "Small fix + Docs": the main mode's label, then each side mode's. */
@@ -170,7 +192,7 @@ export function modesLabel(work: Pick<Work, 'mode'> & Partial<Pick<Work, 'also'>
  * Null when there were none: the next change starts as a small fix.
  */
 export function promoted(work: Work | undefined): Work | undefined {
-  // The depth belongs to the change that closed: the next one starts at Standard, so Quick never carries over unseen.
+  // The person's mode lives on the loop (Loop.depth) and stays; one stored among the side modes by 0.13 never becomes the main mode.
   const also = (work?.also ?? []).filter(one => !isDepth(one))
   const [first, ...rest] = also
   if (work === undefined || first === undefined) {
@@ -195,7 +217,7 @@ export function modeNamed(text: string): WorkMode | null {
     hotfix: 'hotfix', deps: 'deps', dependencies: 'deps', upgrade: 'deps', 'dependency-upgrade': 'deps', migration: 'migration', migrate: 'migration',
     docs: 'docs', doc: 'docs', spike: 'spike', prototype: 'spike', release: 'release', reverse: 'reverse', 're': 'reverse', 'reverse-engineer': 'reverse',
     audit: 'audit', investigate: 'audit', investigation: 'audit', 'read-only': 'audit',
-    quick: 'quick', fast: 'quick', 'just-do-it': 'quick', thorough: 'thorough', detailed: 'thorough', careful: 'thorough', deep: 'thorough',
+    light: 'light', quick: 'light', fast: 'light', thorough: 'thorough', detailed: 'thorough', careful: 'thorough', deep: 'thorough',
   }
 
   return aliases[t] ?? null

@@ -10,6 +10,7 @@ import { installFlags } from './cacheguard'
 import { isFromPerson } from './journal'
 import { forget, locate, save, snapshotInForce, withSnapshot } from './state'
 import type { Engine } from './state'
+import type { Depth } from '../types'
 import { AGENTS, EVALS, REVIEW, configFile } from './templates'
 
 /** A check setup proposes: a command, or one with a profile and the globs that scope it. */
@@ -21,6 +22,7 @@ export type SetupAnswers = { mode: Strictness; verify: Detected[]; approvers: Ap
 export const SET_UP_HEADLINE = 'devloop is set up.'
 
 export const OPTIONS = {
+  depth: ['Standard (recommended)', 'Light', 'Thorough'],
   strict: ['Watch only (recommended)', 'Block from the start'],
   none: 'None for now',
   later: "I'll add it later",
@@ -35,6 +37,16 @@ export const readStrictness = (answer: string): Strictness | null => {
   const a = norm(answer)
   if (a === norm(OPTIONS.strict[0]) || a === 'watch' || a === 'watch only' || a === 'observe') return 'observe'
   if (a === norm(OPTIONS.strict[1]) || a === 'block' || a === 'enforce') return 'enforce'
+  return null
+}
+
+/** The mode a setup answer names: Light, Standard or Thorough. */
+export const readDepth = (answer: string): Depth | null => {
+  const a = norm(answer).replace(/\s*\(recommended\)$/, '')
+  if (['standard', 'normal', 'usual', '1'].includes(a)) return 'standard'
+  if (['light', 'quick', 'fast', '2'].includes(a)) return 'light'
+  if (['thorough', 'detailed', 'careful', '3'].includes(a)) return 'thorough'
+
   return null
 }
 
@@ -211,6 +223,7 @@ const NOT_GIT = "This folder isn't a git repository, so devloop can't see change
 const OUTSIDE_GIT_LINE = 'devloop will only see files Claude edits here: no diffs, no credential scan, no push gate.'
 const INTRO =
   "devloop isn't set up here yet. Once it is, it runs your tests each time Claude stops, has a second agent review changes before they ship, and keeps Claude off secrets and risky files. A few questions: Enter takes the recommended answer."
+const DEPTH_QUESTION = 'First, the mode: how much time should devloop spend on each task here? Light skips the checks when Claude stops and the review (the guardrails stay); Standard runs your tests and one review; Thorough runs every test and the full review, up to 3 rounds. It stays until you change it with /devloop mode.'
 const STRICT_QUESTION = 'Watch only notes what devloop would have blocked and blocks nothing; Block from the start refuses what its rules forbid. How strict should it be to start?'
 const APPROVERS_QUESTION = 'A risky change needs a person to approve it before it merges; with Two people, someone working alone can never clear one. Who approves risky merges?'
 const OUTSIDE_GIT_QUESTION = `${NOT_GIT} Without git it would only see files Claude edits: no diffs, no credential scan, no push gate. Create a git repository here (git init adds a .git folder and changes no file), set up without git, or cancel?`
@@ -299,6 +312,11 @@ export async function setup($: Engine, e: CommandRunInput): Promise<CommandRunRe
   } catch {
     // The line is a courtesy: setup goes on without it.
   }
+  // The mode comes first: how much time devloop spends is the person's first choice for a project (0.14).
+  const depth = await askRead($, DEPTH_QUESTION, OPTIONS.depth, readDepth)
+  if (depth === null) {
+    return { text: CANCELLED }
+  }
   const mode = await askRead($, STRICT_QUESTION, OPTIONS.strict, readStrictness)
   if (mode === null) {
     return { text: CANCELLED }
@@ -354,6 +372,10 @@ export async function setup($: Engine, e: CommandRunInput): Promise<CommandRunRe
     const { snap, policy } = baseline
     await save($, at.root, before => ({ ...withSnapshot(before, snap, policy.cfg), verify: { ...before.verify, status: 'none', tree: snap.tree, profile: 'none' } }))
   }
+  // The person's mode, kept with the loop: it stays until they change it with /devloop mode.
+  if (depth !== 'standard') {
+    await save($, at.root, before => ({ ...before, depth }))
+  }
   let cacheLine: string
   if (guardState === 'installed') {
     cacheLine = 'cache-guard: already installed.'
@@ -370,5 +392,9 @@ export async function setup($: Engine, e: CommandRunInput): Promise<CommandRunRe
       : `cache-guard: could not be installed (${reason}). /devloop cache install tries again.`
   }
   // Outside git the person chose this: the summary says, under its first line, what devloop cannot see.
-  return { text: summary({ mode, verify, approvers }, wrote, kept, branch, { isOutsideGit: !git.isGit, cacheLine }) }
+  const said = summary({ mode, verify, approvers }, wrote, kept, branch, { isOutsideGit: !git.isGit, cacheLine })
+  const modeLine = `Mode: ${depth === 'light' ? 'Light (no checks at stops, no review; the guardrails stay)' : depth === 'thorough' ? 'Thorough (every test, the full review, up to 3 rounds)' : 'Standard (your tests and one review)'}. Change it any time with /devloop mode.`
+  const [head, ...rest] = said.split('\n')
+
+  return { text: [head, modeLine, ...rest].join('\n') }
 }

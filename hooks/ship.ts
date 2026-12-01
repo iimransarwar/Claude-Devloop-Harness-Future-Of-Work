@@ -120,8 +120,8 @@ export async function judgeShipping($: Engine, at: Place, text: string): Promise
   if (tierFor(loop, judging) === 'none' && loop.isBaseKnown) {
     return null
   }
-  // Quick mode (a person's choice): a push to another branch than the default, or a pull request, goes without the gate.
-  if (isQuickShip(loop, intents, snap.branch, judging.defaultBranch)) {
+  // Light mode (the person's): a push to another branch than the default, or a pull request, goes without the gate.
+  if (isLightShip(loop, intents, snap.branch, judging.defaultBranch)) {
     return null
   }
   const proven = await prove($, at)
@@ -196,13 +196,13 @@ export async function shipsFromHere($: Engine, at: Place, text: string): Promise
 }
 
 /**
- * Whether Quick mode lets a line ship without the gate: every push names
+ * Whether Light mode lets a line ship without the gate: every push names
  * what it sends and lands on a branch other than the default, and anything
  * else is a pull request opened or marked ready. A merge, or anything that
  * lands on the default branch, is judged as in every other mode.
  */
-export function isQuickShip(loop: Pick<Loop, 'work' | 'phase'>, intents: readonly ShipIntent[], branch: string | null, defaultBranch: string): boolean {
-  if (!hasMode(workOf(loop), 'quick') || intents.length === 0 || pushesToDefault(intents, branch, defaultBranch).length > 0) {
+export function isLightShip(loop: Pick<Loop, 'work' | 'phase' | 'depth'>, intents: readonly ShipIntent[], branch: string | null, defaultBranch: string): boolean {
+  if (!hasMode(workOf(loop), 'light') || intents.length === 0 || pushesToDefault(intents, branch, defaultBranch).length > 0) {
     return false
   }
 

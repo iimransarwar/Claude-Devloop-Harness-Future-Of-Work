@@ -5,7 +5,7 @@
 import type { Loop, Tier } from '../types'
 import type { Config } from './config'
 import { openBlocking } from './findings'
-import { HOTFIX_LIMIT, MODES, hasMode, hasRollback, modesOf, releaseParts } from './modes'
+import { HOTFIX_LIMIT, MODES, hasMode, hasRollback, modesOf, releaseParts, workOf } from './modes'
 import { backgroundFor, instructionGlobs, matches, matchesAny, stepsFor, tierOf } from './rules'
 import { isTaskStateOnly } from './tasks'
 import { ago, recordOn, runningOn } from './testruns'
@@ -47,10 +47,11 @@ export function tierWithBlast(files: readonly string[], lines: number, cfg: Conf
 }
 
 /** The tier of the loop's change as a policy reads it: the gate passes the base branch's policy. */
-export const tierFor = (loop: Pick<Loop, 'changed' | 'size' | 'spec'> & Partial<Pick<Loop, 'work' | 'phase'>>, cfg: Config): Tier => {
+export const tierFor = (loop: Pick<Loop, 'changed' | 'size' | 'spec'> & Partial<Pick<Loop, 'work' | 'phase' | 'depth'>>, cfg: Config): Tier => {
   const tier = tierWithBlast(loop.changed, loop.size.lines, cfg, loop.spec)
-  // A mode with a floor (hotfix, migration) is at least high risk once anything changed; a spec's own tier stands while it is open.
-  const floor = loop.work === undefined || (loop.phase !== undefined && loop.phase !== 'idle') ? null : modesOf(loop.work).some(one => MODES[one].floor === 'high') ? 'high' : null
+  // A mode with a floor (hotfix, migration, the person's Thorough) is at least high risk once anything changed; a spec's own tier stands while it is open.
+  const isStored = loop.work !== undefined || loop.depth !== undefined
+  const floor = !isStored || (loop.phase !== undefined && loop.phase !== 'idle') ? null : modesOf(workOf({ work: loop.work, phase: 'idle', depth: loop.depth })).some(one => MODES[one].floor === 'high') ? 'high' : null
 
   return floor === 'high' && tier !== 'none' ? 'high' : tier
 }
@@ -363,10 +364,10 @@ export function reviewRefusal(loop: Loop, cfg: Config, isReviewedHere: boolean):
     return 'This change is low risk, so it needs no review round.'
   }
   if (hasMode(loop.work, 'spike')) {
-    return 'Spike mode: an experiment gets no review; switch to the mode the real work needs (/devloop mode) when it is worth keeping.'
+    return 'Spike: an experiment gets no review; when it is worth keeping, the agent switches to the kind of work the real work needs.'
   }
-  if (hasMode(loop.work, 'quick')) {
-    return 'Quick mode: no review rounds start; choose Standard or Thorough (/devloop mode) when this work should be reviewed.'
+  if (hasMode(workOf(loop), 'light')) {
+    return 'Light mode: no review rounds start; the person chooses Standard or Thorough (/devloop mode) when this work should be reviewed.'
   }
 
   return isReviewedHere ? `This tree was already reviewed in round ${loop.review.round}.` : null
@@ -567,18 +568,19 @@ export function approvers(tier: Tier, cfg: Config): string {
  * builds, whose rows are the gate's own.
  */
 export function modeRows(loop: Loop): Check[] {
-  const work = loop.work
   // A spec has its own rows; a stored mode's rows wait until it closes.
-  if (work === undefined || loop.phase !== 'idle') {
+  if ((loop.work === undefined && loop.depth === undefined) || loop.phase !== 'idle') {
     return []
   }
+  // The kind of work, with the person's mode beside it (Loop.depth).
+  const work = workOf(loop)
   const out: Check[] = []
   const passesNow = (run: string): boolean => loop.verify.passedOn[run] === loop.tree && loop.tree !== null
   // Each mode in force adds its rows: the main one's and each side mode's.
   for (const mode of modesOf(work)) {
   switch (mode) {
-    case 'quick':
-      out.push({ label: 'Quick mode', isMet: true, note: 'no checks ran at stops and no review: a branch push or a pull request goes through; the default branch still needs a green gate' })
+    case 'light':
+      out.push({ label: 'Light mode', isMet: true, note: 'no checks ran at stops and no review: a branch push or a pull request goes through; the default branch still needs a green gate' })
       break
     case 'bug-fix': {
       const run = work.reproduced
@@ -605,7 +607,7 @@ export function modeRows(loop: Loop): Check[] {
       break
     }
     case 'spike':
-      out.push({ label: 'Not a spike', isMet: false, note: 'spike mode: an experiment never ships; switch to the mode the real work needs (/devloop mode) to ship it' })
+      out.push({ label: 'Not a spike', isMet: false, note: 'a spike never ships; the agent switches to the kind of work the real work needs to ship it' })
       break
     case 'reverse': {
       out.push({ label: 'Investigation approved', isMet: work.phase === 'rebuild', note: work.phase === 'rebuild' ? 'rebuilding from the approved ledger' : 'still investigating: a person approves the ledger with /devloop mode rebuild' })

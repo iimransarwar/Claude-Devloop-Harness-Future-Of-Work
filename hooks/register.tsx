@@ -65,7 +65,7 @@ import {
   matchesAny, maybeWrittenByReading, namedPlacesByReading, NEVER_LIFTED, place, relative, shipLookups, shipsOf, strictest, whereOf, writtenPaths, writtenPathsByReading, writesOpenPath,
 } from './rules'
 import type { Placed, Refusal, Where } from './rules'
-import { isQuickShip, judgeShipping, shipsFromHere } from './ship'
+import { isLightShip, judgeShipping, shipsFromHere } from './ship'
 import { computeMetrics, metricsLines } from './report'
 import type { ChangeRecord, Defect, GroundingSession } from './report'
 import { missingDeps } from './spec'
@@ -987,8 +987,8 @@ async function checkShipped($: Engine, at: Place, text: string, actor: Actor, is
   const { loop } = await refresh($, at, judging)
   const tier = tierFor(loop, judging)
   const facts = factsOf(at, policy)
-  // Quick mode let a branch push or a pull request through the gate on purpose: it is not unverified work slipping past.
-  if (isQuickShip(loop, shipped, snap.branch, judging.defaultBranch)) {
+  // Light mode let a branch push or a pull request through the gate on purpose: it is not unverified work slipping past.
+  if (isLightShip(loop, shipped, snap.branch, judging.defaultBranch)) {
     return null
   }
   if ((tier === 'none' && loop.isBaseKnown) || isShippable(loop, judging, facts)) {
@@ -2168,10 +2168,10 @@ export const register: Register = on => {
     }
     const cfg = ((await policyInForce($, at, snap)) ?? first).cfg
     // The loop limit (DESIGN 4.16): at the limit the turn may end, once, with its message added; nothing more is handed back.
-    // Quick mode (a person's choice): no checks at this stop, none started in the background, and no review.
-    const isQuick = hasMode(workOf(loop), 'quick')
+    // Light mode (the person's): no checks at this stop, none started in the background, and no review.
+    const isLight = hasMode(workOf(loop), 'light')
     const limited = async (result: typeof below): Promise<typeof below> => {
-      if (!isQuick) {
+      if (!isLight) {
         await atTurnEnd($, at, cfg, snap.tree, isIdle)
       }
       await notePassing($, at, snap).catch(() => undefined)
@@ -2180,7 +2180,7 @@ export const register: Register = on => {
       return told === null ? result : { ...result, additionalContext: [...(result.additionalContext ?? []), told] }
     }
     // The builder said it is blocked: it may stop, and the person was told.
-    if (loop.blocked !== null || cfg.verify.length === 0 || isQuick) {
+    if (loop.blocked !== null || cfg.verify.length === 0 || isLight) {
       const refreshed = await refresh($, at, cfg)
       // With no checks to run, a review loop that has begun still goes on (11a).
       if (loop.blocked === null) {
