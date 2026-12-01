@@ -83,7 +83,7 @@ export const HELP = `/devloop                 where the change stands and what t
 /devloop cache uninstall take it out of your user settings again (a person's call)
 /devloop cache doctor | report [--all] [--days N] [session] | status
                          cache-guard's own setup scan, cost reports and state (a person's; read-only)
-/devloop mode            a menu: how detailed the work is (Quick, Standard, Thorough) or its kind; list prints every mode; <name> switches, add|drop <name> a side mode
+/devloop mode            choose the mode, Light, Standard or Thorough: how much time devloop spends; it stays until you change it
 /devloop handoff         append a facts-only handoff entry (kept in the harness's state)
 /devloop handoff show [n]
                          print the last n handoff entries (1 by default)
@@ -527,6 +527,8 @@ async function done($: Engine, at: Place, cfg: Config, e: CommandRunInput): Prom
       learner: before.learner,
       // A side mode's work carries on: it becomes the next change's main mode.
       work: promoted(before.work),
+      // The person's mode stays until they change it (0.14).
+      ...(before.depth === undefined ? {} : { depth: before.depth }),
       // A change closed with the gate open keeps its base: the next review reads this work too, so closing never skips a review.
       base: snap.files.length === 0 || tier === 'none' || isOpenGate ? before.base : snap.head,
     }, 'info', `change closed${before.spec !== null ? ` (${before.spec})` : ''}${closed.id === '' ? '' : ` as ${closed.id}`}`, now),
@@ -1266,13 +1268,13 @@ export async function command($: Engine, e: CommandRunInput, turnId: string | nu
     case 'findings':
       return findings($, at, cfg, rest, e)
     case 'mode': {
-      // On its own it is a person's menu; anyone may read the list; only a person switches (the agent never moves its own rails).
+      // The person's mode (Light, Standard, Thorough): their menu; the agent only reads it.
       const word = arg.trim()
-      if (word === '') {
-        return { text: isFromPerson(e) ? await modesPicker($, at, cfg) : await modeCommand($, at, cfg, 'list') }
+      if (!isFromPerson(e)) {
+        return { text: word === '' || word === 'list' ? await modeCommand($, at, cfg, 'list') : 'The mode is the person\'s alone: they choose it with /devloop mode.' }
       }
 
-      return { text: word !== 'list' && !isFromPerson(e) ? 'The mode is a person\'s to switch: suggest it to them, and they type /devloop mode.' : await modeCommand($, at, cfg, arg) }
+      return { text: word === '' ? await modesPicker($, at, cfg) : await modeCommand($, at, cfg, word) }
     }
     case 'done':
       return done($, at, cfg, e)

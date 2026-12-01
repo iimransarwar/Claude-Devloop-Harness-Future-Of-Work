@@ -150,7 +150,8 @@ secrets guard and the setup are live.
    `"mode": "enforce"`. In observe mode devloop only records what it would
    have stopped. Reading a secret file is refused in either mode.
 
-If the folder is not a git repository, setup names the git repository inside it
+Setup's first question is your mode (Light, Standard or Thorough; Enter keeps
+Standard). If the folder is not a git repository, setup names the git repository inside it
 when there is one and writes nothing. Otherwise it offers to create one here
 with `git init` (the recommended answer: it adds a `.git` folder and changes no
 file), to set up without git, or to cancel.
@@ -165,7 +166,7 @@ Just ask the agent for what you want. devloop works in the background.
 | `/devloop spec <name>` | Start a spec for bigger work. |
 | `/devloop approve` | Approve the spec. Its checks lock. |
 | `/devloop review` | Ask for an independent review now. |
-| `/devloop mode` | A menu: how detailed the work is (Quick, Standard, Thorough) or its kind. `/devloop mode list` shows every mode and why; `/devloop mode <name>` switches straight away; `add` / `drop <name>` for a side mode. |
+| `/devloop mode` | Choose your mode: Light, Standard or Thorough, how much time devloop spends. It stays until you change it. |
 | `/devloop done` | Close the change after you have read it. |
 | `/devloop continue` | Let the agent keep going after the loop limit stopped it. |
 | `/devloop learn` | See the rules devloop has proposed from repeated failures. |
@@ -232,11 +233,29 @@ a pre-push git hook and CI.
   <img src="docs/images/spec-flow.svg" width="420" alt="The spec flow: you start a spec; the agent writes SPEC.md and one check per feature; the harness runs every check and flags one that already passes; you approve and the spec and tests lock; the agent builds one feature at a time and the harness runs that feature's check; when all pass the change goes through the normal loop.">
 </p>
 
-## Work modes
+## Your mode: Light, Standard, Thorough
+
+The mode is yours: how much time devloop spends on the work. Setup asks for it
+first, and `/devloop mode` changes it. It stays across changes and sessions
+until you change it, and the agent can never change it.
+
+| Mode | What devloop does |
+| --- | --- |
+| Light | No checks when Claude stops and no review. Every guardrail still holds (secret files, protected files, risky commands). A push to a branch other than the default, or a pull request, goes through; anything that lands on the default branch still needs a green gate. |
+| Standard | Your tests at each stop and one review, as the kind of work sets them. The default. |
+| Thorough | Every test runs at each stop, background checks included; the change counts as high risk, so it gets the full review and every specialist, never the fast critic; up to 3 review rounds. |
+
+A spec build takes Thorough but not Light: its checks are the ones you
+approved, and Light applies once the spec closes. An audit and a reverse
+engineer's investigation keep their own checks; your mode applies once they
+end. Light needs `"light"` in `modes.relaxable`, which the default has.
+
+## Kinds of work
 
 devloop works out what kind of work is under way and adds the checks that
-kind of work needs. The mode shows in the bar above the prompt and in
-`/devloop`.
+kind of work needs. This is the agent's to decide as the work changes, not a
+setting of yours: the bar above the prompt and `/devloop mode` show it as
+"Work: Bug fix", say. Tell the agent in the chat if it is wrong.
 
 | Mode | For | What devloop does differently |
 | --- | --- | --- |
@@ -254,44 +273,25 @@ kind of work needs. The mode shows in the bar above the prompt and in
 | Reverse engineer | Understand how something works, then build your own version from the concepts. | First investigate: product code is read-only and findings go in a ledger. You approve the rebuild (`/devloop mode rebuild`), which needs parity checks. Code copied from the studied source shows as a gate row. |
 | Audit | A read-only review, audit or investigation whose result is a report. | The agent changes no files and reports each finding with its evidence. Ends by itself, back to small fix, once the session changes a file. |
 
-**How detailed: Quick, Standard, Thorough.** Beside the kind of work, you
-choose how much checking it gets, with `/devloop mode` (a menu) or
-`/devloop mode quick | standard | thorough`:
-
-| Depth | What devloop does |
-| --- | --- |
-| Quick | No checks when Claude stops and no review. Every guardrail still holds (secret files, protected files, risky commands). A push to a branch other than the default, or a pull request, goes through; anything that lands on the default branch still needs a green gate. Only you can choose it. |
-| Standard | The usual checks and review, as the kind of work sets them. The default. |
-| Thorough | Every test runs at each stop, background checks included; the change counts as high risk, so it gets the full review and every specialist, never the fast critic; up to 3 review rounds. The agent may add it by itself when you ask for care. |
-
-Quick and Thorough are side modes: "Bug fix + Thorough" keeps the bug fix's
-checks and adds Thorough's. Choosing one replaces the other, and Standard
-takes both away. A spec build takes Thorough but never Quick: its checks are
-the ones you approved. An audit and a reverse engineer's investigation keep
-their own checks and take no depth. When a change closes, the next one starts
-at Standard.
-
-**Main and side modes.** A change has one main mode and can have side
-modes, such as "Small fix + Docs" or "Bug fix + Refactor". The checks of
+**Main and side kinds.** A change has one main kind of work and can have
+side kinds, such as "Small fix + Docs" or "Bug fix + Refactor". The checks of
 every mode in force apply, and the strictest wins: a refactor beside a bug
 fix still locks the tests. A side mode never removes a check. When you close
 the change with `/devloop done`, the first side mode becomes the next
 change's main mode.
 
-**How the mode changes.** The agent decides, from what you asked. devloop's
-own signals (your words, the branch name, a plan in use, and the files this
-session changed) only give the agent a hint. Keywords alone never switch the
-mode, because naming a mode is not asking for one. When the agent's choice
-only adds checks, it takes effect at once and you see a notice. That covers
-moving off small fix, and adding a side mode while work is under way. Any
-other choice asks you (Switch, or Add alongside, or Keep) at the end of the
-agent's turn: leaving a mode that has its own checks, picking Docs or Spike,
-reverse engineering, or changing a mode you set yourself.
-`/devloop mode <name>` sets the main mode, and
-`/devloop mode add <name>` and `/devloop mode drop <name>` add and remove a
-side mode. Docs and an audit end by themselves when the session changes a
-file they don't cover. Set `modes.auto` to `"suggest"` to be asked about
-every choice the agent makes, or to `"off"` to change modes only by hand.
+**How the kind of work changes.** The agent decides, from what you asked.
+devloop's own signals (your words, the branch name, a plan in use, and the
+files this session changed) only give the agent a hint. Keywords alone never
+switch it. When the agent's choice only adds checks, it takes effect at once
+and you see a notice. That covers moving off small fix, and adding a side kind
+while work is under way. Any other choice asks you at the end of the agent's
+turn: leaving a kind of work that has its own checks, reverse engineering, or
+Docs or Spike, which remove checks (that question says what they remove, and
+Enter keeps what you have). Docs and an audit end by themselves when the
+session changes a file they don't cover. Set `modes.auto` to `"suggest"` to
+be asked about every choice the agent makes, or to `"off"` to keep the kind
+of work as it is.
 
 ## A policy in a few lines
 

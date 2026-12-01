@@ -154,7 +154,7 @@ export type Config = {
   /**
    * Work modes (docs/superpowers/specs/2026-11-29-adaptive-mode-design.md):
    * `auto` suggests a switch (`suggest`), applies a rail-adding one by itself
-   * (`apply`), or leaves switching to `/devloop mode` (`off`); where plans,
+   * (`apply`), or keeps the kind of work as it is (`off`); where plans,
    * migrations and studied material are; how many model calls may settle
    * an unclear mode per session; which rail-removing modes may be suggested.
    */
@@ -265,7 +265,7 @@ export const DEFAULTS: Config = {
   // Learning runs by itself, but its proposer only once, when a change closes: never at the end of every turn.
   learning: { auto: 'trial', repeats: 3, promoteHits: 3, maxTrial: 20, maxRuns: 3, at: 'close' },
   library: { save: 'auto' },
-  modes: { auto: 'apply', plans: ['docs/**/plans/*.md', 'plans/*.md', 'PLAN.md'], migrations: ['**/migrations/**', '**/migrate/**', '**/*.sql'], references: ['reference/**'], modelCalls: 10, relaxable: ['docs', 'spike', 'quick'] },
+  modes: { auto: 'apply', plans: ['docs/**/plans/*.md', 'plans/*.md', 'PLAN.md'], migrations: ['**/migrations/**', '**/migrate/**', '**/*.sql'], references: ['reference/**'], modelCalls: 10, relaxable: ['docs', 'spike', 'light'] },
 }
 
 /**
@@ -976,10 +976,11 @@ function modes(v: unknown, errors: string[]): Config['modes'] {
     errors.push('modes.modelCalls: expected a whole number from 0 to 100; using 10')
   }
   let relaxable = d.relaxable
-  if (Array.isArray(v.relaxable) && v.relaxable.every(one => one === 'docs' || one === 'spike' || one === 'quick')) {
-    relaxable = v.relaxable as WorkMode[]
+  if (Array.isArray(v.relaxable) && v.relaxable.every(one => one === 'docs' || one === 'spike' || one === 'light' || one === 'quick')) {
+    // "quick" is 0.13's name for Light.
+    relaxable = v.relaxable.map(one => (one === 'quick' ? 'light' : one)) as WorkMode[]
   } else if (v.relaxable !== undefined) {
-    errors.push('modes.relaxable: expected a list of "docs", "spike" and "quick"; using all three')
+    errors.push('modes.relaxable: expected a list of "docs", "spike" and "light"; using all three')
   }
 
   return { auto, plans: globs('plans'), migrations: globs('migrations'), references: globs('references'), modelCalls, relaxable }

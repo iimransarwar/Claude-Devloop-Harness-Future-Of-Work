@@ -87,20 +87,20 @@ describe('guided setup on /devloop', () => {
     const w = world(on, null); await start($)
     const said = await devloop($, '')
     expect(said.split('\n')[0]).toBe('devloop is set up.')
-    expect(w.questions.length).toBe(3)
+    expect(w.questions.length).toBe(4)
     const cfg = JSON.parse(w.files['/repo/devloop.json'] ?? '{}')
     expect(cfg.mode).toBe('observe')
     expect(cfg.approvals).toEqual({ low: 0, medium: 1, high: 1 })
   })
   test('/devloop init runs the same flow; answers are written', async ($, on) => {
-    const w = world(on, null); w.setupAnswers = ['Block from the start', 'make check', 'Two people']; await start($)
+    const w = world(on, null); w.setupAnswers = ['Standard (recommended)', 'Block from the start', 'make check', 'Two people']; await start($)
     await devloop($, 'init')
     const cfg = JSON.parse(w.files['/repo/devloop.json'] ?? '{}')
     expect(cfg).toMatchObject({ mode: 'enforce', verify: ['make check'] })
     expect('approvals' in cfg).toBe(false)
   })
   test('dismissing a question writes nothing', async ($, on) => {
-    const w = world(on, null); w.setupAnswers = ['Watch only (recommended)', '<dismiss>']; await start($)
+    const w = world(on, null); w.setupAnswers = ['Standard (recommended)', 'Watch only (recommended)', '<dismiss>']; await start($)
     expect(await devloop($, '')).toBe('Setup cancelled. Nothing was written.')
     expect('/repo/devloop.json' in w.files).toBe(false)
   })
@@ -157,7 +157,7 @@ describe('guided setup on /devloop', () => {
     const said = await devloop($, '')
     expect(said.split('\n')[0]).toBe('devloop is set up.')
     expect(said).toMatch(/devloop will only see files Claude edits here: no diffs, no credential scan, no push gate\./)
-    expect(w.questions.length).toBe(4)
+    expect(w.questions.length).toBe(5)
     expect('/repo/devloop.json' in w.files).toBe(true)
   })
   test('status outside git says so instead of No changes yet', async ($, on) => {
@@ -195,7 +195,7 @@ describe('guided setup on /devloop', () => {
     expect(await devloop($, '')).toMatch(/Could not write REVIEW\.md: disk full\. Already written: devloop\.json, AGENTS\.md\. Delete devloop\.json and type \/devloop to try again\./)
   })
   test('setup with master as the base says commit it to master and fast/full lines for package.json scripts', async ($, on) => {
-    const w = world(on, null); w.defaultBranch = 'master'; w.files['/repo/package.json'] = JSON.stringify({ scripts: { test: 'x', e2e: 'y' } }); w.setupAnswers = ['Watch only (recommended)', 'npm test --silent + npm run --silent e2e', 'Just me (recommended)']; await start($)
+    const w = world(on, null); w.defaultBranch = 'master'; w.files['/repo/package.json'] = JSON.stringify({ scripts: { test: 'x', e2e: 'y' } }); w.setupAnswers = ['Standard (recommended)', 'Watch only (recommended)', 'npm test --silent + npm run --silent e2e', 'Just me (recommended)']; await start($)
     const said = await devloop($, '')
     expect(said).toMatch(/commit it to master/)
     expect(said).toMatch(/it runs: npm test --silent\n/)
@@ -204,7 +204,7 @@ describe('guided setup on /devloop', () => {
   test('the cache question asked is the one that names the settings file', async ($, on) => {
     const w = world(on, null); w.pythonVersion = '3.12'; await start($)
     await devloop($, '')
-    expect(w.questions[3]).toBe(CACHE_QUESTION)
+    expect(w.questions[4]).toBe(CACHE_QUESTION)
   })
   test('the default branch is marked guessed when git names none', async ($, on) => {
     const w = world(on, null); w.defaultBranch = ''; await start($)
@@ -219,37 +219,37 @@ describe('guided setup on /devloop', () => {
   test('Enter through setup with Python installs cache-guard with --all', async ($, on) => {
     const w = world(on, null); w.pythonVersion = '3.12'; await start($)
     const said = await devloop($, '')
-    expect(w.questions.length).toBe(4)
+    expect(w.questions.length).toBe(5)
     expect(w.cacheInstalls).toEqual([['install', '--all', '--keepwarm']])
     expect(said).toMatch(/cache-guard: installed \(everything\)\. Restart Claude Code/)
   })
   test('the cache question discloses keep-warm pings and quota', async ($, on) => {
     const w = world(on, null); w.pythonVersion = '3.12'; await start($)
     await devloop($, '')
-    expect(w.questions[3]).toMatch(/keeps the cache warm while you are away/)
-    expect(w.questions[3]).toMatch(/uses a little of your quota/)
+    expect(w.questions[4]).toMatch(/keeps the cache warm while you are away/)
+    expect(w.questions[4]).toMatch(/uses a little of your quota/)
   })
   test('keep normal replies installs with --notify', async ($, on) => {
-    const w = world(on, null); w.pythonVersion = '3.12'; w.setupAnswers = ['Watch only (recommended)', 'None for now', 'Just me (recommended)', 'Yes, but keep normal replies']; await start($)
+    const w = world(on, null); w.pythonVersion = '3.12'; w.setupAnswers = ['Standard (recommended)', 'Watch only (recommended)', 'None for now', 'Just me (recommended)', 'Yes, but keep normal replies']; await start($)
     await devloop($, '')
     expect(w.cacheInstalls).toEqual([['install', '--notify']])
   })
   test('Not now installs nothing and says how to add it later', async ($, on) => {
-    const w = world(on, null); w.pythonVersion = '3.12'; w.setupAnswers = ['Watch only (recommended)', 'None for now', 'Just me (recommended)', 'Not now']; await start($)
+    const w = world(on, null); w.pythonVersion = '3.12'; w.setupAnswers = ['Standard (recommended)', 'Watch only (recommended)', 'None for now', 'Just me (recommended)', 'Not now']; await start($)
     expect(await devloop($, '')).toMatch(/cache-guard: not installed\. \/devloop cache install adds it later\./)
     expect(w.cacheInstalls).toEqual([])
   })
-  test('no Python: three questions, skipped line', async ($, on) => {
+  test('no Python: four questions, skipped line', async ($, on) => {
     const w = world(on, null); await start($)
     expect(await devloop($, '')).toMatch(/cache-guard: skipped, it needs Python 3\.8 or later\./)
-    expect(w.questions.length).toBe(3)
+    expect(w.questions.length).toBe(4)
   })
-  test('already installed: three questions, already line', async ($, on) => {
+  test('already installed: four questions, already line', async ($, on) => {
     const w = world(on, null); w.pythonVersion = '3.12'
     w.files['/home/u/.claude/settings.json'] = JSON.stringify({ statusLine: { command: 'python3 /x/cache_guard.py statusline' } })
     await start($)
     expect(await devloop($, '')).toMatch(/cache-guard: already installed\./)
-    expect(w.questions.length).toBe(3)
+    expect(w.questions.length).toBe(4)
   })
   test('a failing install still sets devloop up and says so', async ($, on) => {
     const w = world(on, null); w.pythonVersion = '3.12'; w.cacheInstallExit = 1; await start($)
@@ -259,7 +259,7 @@ describe('guided setup on /devloop', () => {
     expect('/repo/devloop.json' in w.files).toBe(true)
   })
   test('dismissing the cache question writes nothing and installs nothing', async ($, on) => {
-    const w = world(on, null); w.pythonVersion = '3.12'; w.setupAnswers = ['Watch only (recommended)', 'None for now', 'Just me (recommended)', '<dismiss>']; await start($)
+    const w = world(on, null); w.pythonVersion = '3.12'; w.setupAnswers = ['Standard (recommended)', 'Watch only (recommended)', 'None for now', 'Just me (recommended)', '<dismiss>']; await start($)
     expect(await devloop($, '')).toBe('Setup cancelled. Nothing was written.')
     expect(w.cacheInstalls).toEqual([])
     expect('/repo/devloop.json' in w.files).toBe(false)
@@ -276,3 +276,20 @@ describe('guided setup on /devloop', () => {
     expect(w.logs.join('\n')).not.toMatch(/three questions/i)
   })
 })
+
+describe('setup asks the mode first (0.14)', () => {
+  test('Enter keeps Standard; the summary says the mode, and nothing is stored for Standard', async ($, on) => {
+    const w = world(on, null); await start($)
+    const said = await devloop($, '')
+    expect(w.questions[0]).toMatch(/^First, the mode: how much time should devloop spend on each task here\?/)
+    expect(said.split('\n').slice(0, 2)).toEqual(['devloop is set up.', 'Mode: Standard (your tests and one review). Change it any time with /devloop mode.'])
+    expect((w.store['loop:/repo'] as { value: { depth?: string } } | undefined)?.value.depth).toBeUndefined()
+  })
+  test('Thorough or Light is kept with the loop, and /devloop mode says it', async ($, on) => {
+    const w = world(on, null); w.setupAnswers = ['Thorough']; await start($)
+    expect((await devloop($, '')).split('\n')[1]).toMatch(/^Mode: Thorough/)
+    expect((w.store['loop:/repo'] as { value: { depth?: string } }).value.depth).toBe('thorough')
+    expect(await devloop($, 'mode list')).toMatch(/^Mode: Thorough\./)
+  })
+})
+

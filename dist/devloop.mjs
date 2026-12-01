@@ -120,7 +120,7 @@ var DEFAULTS = {
   testing: { scope: "targeted" },
   learning: { auto: "trial", repeats: 3, promoteHits: 3, maxTrial: 20, maxRuns: 3, at: "close" },
   library: { save: "auto" },
-  modes: { auto: "apply", plans: ["docs/**/plans/*.md", "plans/*.md", "PLAN.md"], migrations: ["**/migrations/**", "**/migrate/**", "**/*.sql"], references: ["reference/**"], modelCalls: 10, relaxable: ["docs", "spike", "quick"] }
+  modes: { auto: "apply", plans: ["docs/**/plans/*.md", "plans/*.md", "PLAN.md"], migrations: ["**/migrations/**", "**/migrate/**", "**/*.sql"], references: ["reference/**"], modelCalls: 10, relaxable: ["docs", "spike", "light"] }
 };
 var BUILTIN_SECRETS = [
   "**/.claude/cache-guard/handoffs",
@@ -649,10 +649,10 @@ function modes(v, errors) {
     errors.push("modes.modelCalls: expected a whole number from 0 to 100; using 10");
   }
   let relaxable = d.relaxable;
-  if (Array.isArray(v.relaxable) && v.relaxable.every((one) => one === "docs" || one === "spike" || one === "quick")) {
-    relaxable = v.relaxable;
+  if (Array.isArray(v.relaxable) && v.relaxable.every((one) => one === "docs" || one === "spike" || one === "light" || one === "quick")) {
+    relaxable = v.relaxable.map((one) => one === "quick" ? "light" : one);
   } else if (v.relaxable !== undefined) {
-    errors.push('modes.relaxable: expected a list of "docs", "spike" and "quick"; using all three');
+    errors.push('modes.relaxable: expected a list of "docs", "spike" and "light"; using all three');
   }
   return { auto, plans: globs("plans"), migrations: globs("migrations"), references: globs("references"), modelCalls, relaxable };
 }
@@ -4599,9 +4599,9 @@ var MODES = {
     isTestLocked: false,
     reviewBrief: ""
   },
-  quick: {
-    label: "Quick",
-    summary: "just do the work: no checks at stops, no review",
+  light: {
+    label: "Light",
+    summary: "the least time: no checks at stops, no review",
     rails: "no checks run when Claude stops and no review rounds start; every guardrail still holds (secrets, protected files, risky commands); a push to a branch other than the default, or a pull request, is not held by the gate, while anything that lands on the default branch still needs a green gate",
     isRelaxing: true,
     floor: null,
@@ -4621,6 +4621,13 @@ var MODES = {
   }
 };
 var MODE_NAMES = Object.keys(MODES);
+function workOf(loop) {
+  const stored = loop.work ?? { mode: "small-fix", isPinned: false, reason: "the default", at: 0, plan: null, declined: {}, pending: null, reproduced: null, phase: null, isStudyAllowed: false };
+  const kinds = (stored.also ?? []).filter((one) => !isDepth(one));
+  const depth = loop.depth ?? "standard";
+  const base = { ...stored, also: depth === "standard" ? kinds : [...kinds, depth] };
+  return loop.phase !== "idle" && base.mode !== "spec" ? { ...base, mode: "spec", reason: "a devloop spec is open", pending: null } : base;
+}
 function modesOf(work) {
   if (work === null || work === undefined) {
     return [];
@@ -4628,8 +4635,13 @@ function modesOf(work) {
   if (work.mode === "spec") {
     return (work.also ?? []).includes("thorough") ? ["spec", "thorough"] : ["spec"];
   }
+  if (work.mode === "audit" || work.mode === "reverse") {
+    return [...new Set([work.mode, ...(work.also ?? []).filter((one) => one !== "spec" && !isDepth(one))])];
+  }
   return [...new Set([work.mode, ...(work.also ?? []).filter((one) => one !== "spec")])];
 }
+var DEPTHS = ["light", "thorough"];
+var isDepth = (mode) => DEPTHS.includes(mode);
 var ROLLBACK = /(?:^|[/_.-])(?:down|rollback|revert|undo)(?:[/_.-]|$)/i;
 var CHANGELOG = /(?:^|\/)(?:CHANGELOG|CHANGES|HISTORY|RELEASE[-_ ]?NOTES)(?:\.[a-z]+)?$/i;
 var VERSION_FILE = /(?:^|\/)(?:package\.json|plugin\.json|pyproject\.toml|Cargo\.toml|pubspec\.yaml|setup\.(?:py|cfg)|VERSION|version\.(?:txt|ts|js|py)|.*\.gradle(?:\.kts)?|gradle\.properties|.*\.podspec|.*\.csproj|Info\.plist)$/;
@@ -4760,7 +4772,8 @@ function tierWithBlast(files, lines, cfg, spec = null) {
 }
 var tierFor = (loop, cfg) => {
   const tier = tierWithBlast(loop.changed, loop.size.lines, cfg, loop.spec);
-  const floor = loop.work === undefined || loop.phase !== undefined && loop.phase !== "idle" ? null : modesOf(loop.work).some((one) => MODES[one].floor === "high") ? "high" : null;
+  const isStored = loop.work !== undefined || loop.depth !== undefined;
+  const floor = !isStored || loop.phase !== undefined && loop.phase !== "idle" ? null : modesOf(workOf({ work: loop.work, phase: "idle", depth: loop.depth })).some((one) => MODES[one].floor === "high") ? "high" : null;
   return floor === "high" && tier !== "none" ? "high" : tier;
 };
 function featureCounts(loop) {
@@ -5039,16 +5052,16 @@ function approvers(tier, cfg) {
   return n === 0 ? "merge once the gate is green" : n === 1 ? "one person other than the author approves and merges" : `${n === 2 ? "two" : n} people approve and merge`;
 }
 function modeRows(loop) {
-  const work = loop.work;
-  if (work === undefined || loop.phase !== "idle") {
+  if (loop.work === undefined && loop.depth === undefined || loop.phase !== "idle") {
     return [];
   }
+  const work = workOf(loop);
   const out = [];
   const passesNow = (run) => loop.verify.passedOn[run] === loop.tree && loop.tree !== null;
   for (const mode of modesOf(work)) {
     switch (mode) {
-      case "quick":
-        out.push({ label: "Quick mode", isMet: true, note: "no checks ran at stops and no review: a branch push or a pull request goes through; the default branch still needs a green gate" });
+      case "light":
+        out.push({ label: "Light mode", isMet: true, note: "no checks ran at stops and no review: a branch push or a pull request goes through; the default branch still needs a green gate" });
         break;
       case "bug-fix": {
         const run = work.reproduced;
@@ -5073,7 +5086,7 @@ function modeRows(loop) {
         break;
       }
       case "spike":
-        out.push({ label: "Not a spike", isMet: false, note: "spike mode: an experiment never ships; switch to the mode the real work needs (/devloop mode) to ship it" });
+        out.push({ label: "Not a spike", isMet: false, note: "a spike never ships; the agent switches to the kind of work the real work needs to ship it" });
         break;
       case "reverse": {
         out.push({ label: "Investigation approved", isMet: work.phase === "rebuild", note: work.phase === "rebuild" ? "rebuilding from the approved ledger" : "still investigating: a person approves the ledger with /devloop mode rebuild" });
@@ -5351,7 +5364,7 @@ function pushSends(committable, sent, seen = { hidden: [], differs: [], differCo
 }
 
 // hooks/records.ts
-var HARNESS_VERSION = "0.13.1";
+var HARNESS_VERSION = "0.14.0";
 var str = (maxLength = 300) => ({ type: "string", maxLength });
 var text = (maxLength = 300) => ({ type: "string", maxLength });
 var nullableText = (maxLength = 300) => ({ type: ["string", "null"], maxLength });
