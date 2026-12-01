@@ -170,7 +170,9 @@ Just ask the agent for what you want. devloop works in the background.
 
 Every action is also in the `/` menu as `/devloop-<action>`. When a person types
 any `/devloop` command in a repository that is set up, it opens the Dev loop panel, including in VS Code's narrow
-Claude panel. If a command fails, it shows the real error.
+Claude panel. If a command fails, it shows the real error. Escape closes the panel. A new session opens it by
+itself only where it docks beside the chat as a sidebar; set `"openPanelAtStart": false` in `devloop.json` to
+never open it unasked.
 
 While a change is under way, a colored bar above the prompt shows the phase,
 tests, review, the gate and the risk.

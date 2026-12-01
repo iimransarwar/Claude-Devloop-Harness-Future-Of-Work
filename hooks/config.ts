@@ -66,6 +66,8 @@ export type Config = {
   autoReview: boolean
   /** A finished small fix (its checks passed at a stop) gets its first review without anyone asking. */
   reviewOnFinish: boolean
+  /** A session start opens the Dev loop panel where it docks as a sidebar; false never opens it unasked. */
+  openPanelAtStart: boolean
   budgetUsd: number | null
   instructionMaxLines: number
   defaultBranch: string
@@ -230,6 +232,7 @@ export const DEFAULTS: Config = {
   maxReviewRounds: 2,
   autoReview: true,
   reviewOnFinish: true,
+  openPanelAtStart: true,
   budgetUsd: null,
   instructionMaxLines: 200,
   defaultBranch: 'main',
@@ -1100,6 +1103,7 @@ export function parseConfig(text: string): Parsed {
     maxReviewRounds: whole(raw, 'maxReviewRounds', DEFAULTS.maxReviewRounds, 10, errors),
     autoReview,
     reviewOnFinish: typeof raw.reviewOnFinish === 'boolean' ? raw.reviewOnFinish : (raw.reviewOnFinish !== undefined && errors.push('reviewOnFinish: expected true or false; using true'), DEFAULTS.reviewOnFinish),
+    openPanelAtStart: typeof raw.openPanelAtStart === 'boolean' ? raw.openPanelAtStart : (raw.openPanelAtStart !== undefined && errors.push('openPanelAtStart: expected true or false; using true'), DEFAULTS.openPanelAtStart),
     budgetUsd,
     instructionMaxLines: whole(raw, 'instructionMaxLines', DEFAULTS.instructionMaxLines, 10_000, errors),
     defaultBranch,

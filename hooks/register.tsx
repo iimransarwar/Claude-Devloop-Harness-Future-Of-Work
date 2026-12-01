@@ -288,10 +288,53 @@ function gateRowTab(label: string): PaneTab | null {
         : null
 }
 
+/**
+ * How every open of the Dev loop pane asks for it. Escape closes it, as it
+ * closes the settings popup: on the main screen the pane sits inline above
+ * the prompt, where a click does not reach its Close button, so Escape (in
+ * the pane, or at an idle, empty prompt) is the close a person can always
+ * make.
+ */
+const PANE_OPEN = { id: PANE, title: 'Dev loop', backgroundColor: 'transparent', closeOnEscape: true } as const
+
+/** Where the layout of the person's last /devloop command is kept: true for the fullscreen layout, which docks a pane beside the transcript. */
+const LAYOUT_KEY = 'layout:isFullscreen'
+
+/**
+ * Keeps the layout a person's /devloop command ran in, for the next session
+ * start. The agent's or a headless run's says nothing of the person's
+ * terminal (headless reads false), so it is not kept. A failure here does nothing.
+ */
+function noteLayout($: Engine, e: CommandRunInput): void {
+  if (!isFromPerson(e)) {
+    return
+  }
+  void Promise.resolve().then(() => $.store.set(LAYOUT_KEY, e.presentation.isFullscreen)).catch(() => undefined)
+}
+
+/**
+ * Whether a session start opens the Dev loop pane by itself. Never when
+ * devloop.json sets `openPanelAtStart` to false. On the terminal, only where
+ * the person's last /devloop command ran in the fullscreen layout: there the
+ * pane docks beside the transcript as a sidebar. On the main screen, or before
+ * any command has said, it would sit inline above the prompt, unasked, where a
+ * click does not reach it; the row above the prompt and /devloop open it there.
+ */
+async function opensAtStart($: Engine, surface: string | null, at: Place): Promise<boolean> {
+  if (heldPolicy(at)?.cfg.openPanelAtStart === false) {
+    return false
+  }
+  if (surface !== 'terminal') {
+    return true
+  }
+
+  return (await $.store.get(LAYOUT_KEY).catch(() => undefined)) === true
+}
+
 /** Opens the Dev loop pane on one tab: a press on the row above the prompt. A failure here does nothing. */
 function openTab($: Engine, tab: PaneTab): Promise<void> {
   return setTab($, tab)
-    .then(() => $.ui.open({ id: PANE, title: 'Dev loop', backgroundColor: 'transparent', focus: true }))
+    .then(() => $.ui.open({ ...PANE_OPEN, focus: true }))
     .then(() => undefined, () => undefined)
 }
 
@@ -306,7 +349,7 @@ async function openForPerson($: Engine, e: Parameters<typeof isFromPerson>[0]): 
   }
   const at = await locate($).catch(() => null)
   if (at !== null && at.isOptedIn) {
-    void Promise.resolve().then(() => $.ui.open({ id: PANE, title: 'Dev loop', backgroundColor: 'transparent' })).catch(() => undefined)
+    void Promise.resolve().then(() => $.ui.open(PANE_OPEN)).catch(() => undefined)
   }
 }
 
@@ -1036,8 +1079,8 @@ export const register: Register = on => {
     const at = await wake($).catch(() => null)
     await registerActions($, at?.isOptedIn === true).catch(() => undefined)
     if (at !== null && at.isOptedIn) {
-      if (e.isInteractive) {
-        void $.ui.open({ id: PANE, title: 'Dev loop', backgroundColor: 'transparent' })
+      if (e.isInteractive && await opensAtStart($, e.surface, at).catch(() => false)) {
+        void Promise.resolve().then(() => $.ui.open(PANE_OPEN)).catch(() => undefined)
       }
       // A new model is the moment to re-run the evals and prune what the old one needed.
       const model = await $.session.model().catch(() => '')
@@ -1054,12 +1097,21 @@ export const register: Register = on => {
   })
 
   // An exemption granted while a turn runs belongs to that turn.
-  on('command.run', { command: 'devloop' }, ($, e) => answerCommand($, e, turnId))
+  // Each command also notes the layout it ran in, which decides whether the next session start opens the panel.
+  on('command.run', { command: 'devloop' }, ($, e) => {
+    noteLayout($, e)
+
+    return answerCommand($, e, turnId)
+  })
     .catch((_, e, next) => ({ text: failureText(e.args.trim(), next.error) }))
 
   // One entry per action in the `/` menu: the same handler, the action put in front of the arguments.
   for (const a of ACTIONS) {
-    on('command.run', { command: commandName(a) }, ($, e) => answerCommand($, { ...e, args: `${a.name} ${e.args}`.trim() }, turnId))
+    on('command.run', { command: commandName(a) }, ($, e) => {
+      noteLayout($, e)
+
+      return answerCommand($, { ...e, args: `${a.name} ${e.args}`.trim() }, turnId)
+    })
       .catch((_, e, next) => ({ text: failureText(`${a.name} ${e.args}`.trim(), next.error) }))
   }
 
