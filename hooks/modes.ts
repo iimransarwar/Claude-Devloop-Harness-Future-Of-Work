@@ -4,7 +4,7 @@
 
 import type { Config } from './config'
 import { matchesAny } from './rules'
-import type { Depth, Loop, Work, WorkMode } from '../types'
+import type { Depth, Loop, Tier, Work, WorkMode } from '../types'
 
 export type { WorkMode }
 
@@ -166,6 +166,68 @@ export function depthOf(work: Pick<Work, 'mode'> & Partial<Pick<Work, 'also'>> |
   const modes = modesOf(work)
 
   return modes.includes('light') ? 'light' : modes.includes('thorough') ? 'thorough' : 'standard'
+}
+
+/** What a mid-change switch of the person's mode is weighed on: the policy and the change at each mode. */
+export type DepthSwitch = {
+  from: Depth
+  to: Depth
+  tierFrom: Tier
+  tierTo: Tier
+  roundsFrom: number
+  roundsTo: number
+  /** Review rounds this change's cycle has used. */
+  round: number
+  /** The cycle has not ended with a pass: its rounds count toward the limit. */
+  isCycleOpen: boolean
+  isRunning: boolean
+  /** How long a stop may wait for its checks under Thorough. */
+  stopWaitSec: number
+  approversTo: string
+  defaultBranch: string
+}
+
+const RANKS: Record<Depth, number> = { light: 0, standard: 1, thorough: 2 }
+
+/** Whether the switch removes checks (toward Light): Keep is then the first answer. */
+export const isDepthRelaxing = (from: Depth, to: Depth): boolean => RANKS[to] < RANKS[from]
+
+/**
+ * What switching the person's mode does to the change under way, one line
+ * each, for the dialog that asks before it is made: the checks at stops, the
+ * review, the risk and the round limit, and what can leave unchecked.
+ */
+export function depthSwitchEffects(s: DepthSwitch): string[] {
+  const out: string[] = []
+  if (s.to === 'light') {
+    out.push('No checks run when Claude stops, and no background checks start.')
+    out.push(`No review round starts by itself${s.isRunning ? ` (round ${s.round}, running now, still gives its verdict)` : ''}; /devloop review still starts one.`)
+    out.push('The gate does not loosen: verification and review stay unmet until a Standard or Thorough pass.')
+    out.push(`A push to a branch other than ${s.defaultBranch}, or a pull request, goes out unchecked; anything that lands on ${s.defaultBranch} still needs a green gate.`)
+  }
+  if (s.from === 'light') {
+    out.push('The next stop checks the code as it is now; branch pushes or pull requests made under Light have already gone out unchecked.')
+  }
+  if (s.to === 'thorough') {
+    out.push(`The next stop runs every test, background checks included, and waits for them (up to ${s.stopWaitSec}s).`)
+  }
+  if (s.from === 'thorough' && s.to === 'standard') {
+    out.push('Background checks go back to running after the stop, and a small change may get the fast critic again.')
+  }
+  if (s.tierTo !== s.tierFrom) {
+    out.push(RANKS[s.to] > RANKS[s.from]
+      ? `Risk goes from ${s.tierFrom} to ${s.tierTo}: the full review, never the fast critic; ${s.approversTo}.`
+      : `Risk goes back from ${s.tierFrom} to ${s.tierTo}.`)
+  }
+  if (s.to !== 'light' && s.roundsTo !== s.roundsFrom) {
+    const used = s.isCycleOpen && s.round > 0
+    const more = used && s.round >= s.roundsFrom && s.round < s.roundsTo ? `; this change has used ${s.round}, so ${s.roundsTo - s.round} more can run`
+      : used && s.round >= s.roundsTo ? `; this change has used ${s.round}, so its review counts as spent and a person reads the change` : ''
+    out.push(`Review rounds allowed: ${s.roundsTo} (was ${s.roundsFrom})${more}.`)
+  }
+  out.push('The mode stays until you change it, for later changes and sessions too.')
+
+  return out
 }
 
 /** The kind of work alone, without the person's mode: "Bug fix + Refactor". */

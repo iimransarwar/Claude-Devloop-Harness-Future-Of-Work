@@ -6,10 +6,11 @@ import type { Depth, Loop, Work, WorkMode } from '../types'
 export { workOf } from './modes'
 import type { Config } from './config'
 import { confirm } from './journal'
-import { depthNamed, depthOf, DOC_FILE, HOTFIX_LIMIT, isDepth, MAIN_ONLY, reproductionAfter, MODE_NAMES, MODES, modeNamed, modesLabel, modesOf, ownWork, planProgress, readPlan, scoreModes, signalsOf, suggestMode, suggestionText, withCommits, workLabel, workOf } from './modes'
+import { depthNamed, depthOf, depthSwitchEffects, DOC_FILE, isDepthRelaxing, withRails, HOTFIX_LIMIT, isDepth, MAIN_ONLY, reproductionAfter, MODE_NAMES, MODES, modeNamed, modesLabel, modesOf, ownWork, planProgress, readPlan, scoreModes, signalsOf, suggestMode, suggestionText, withCommits, workLabel, workOf } from './modes'
 import { matchesAny } from './rules'
 import { PLAN_COMMITS } from './scripts'
-import { baseFor, git, loopOf, note, record, save } from './state'
+import { approvers, tierFor } from './gate'
+import { baseFor, git, loopOf, note, policyInForce, record, save } from './state'
 import type { Engine, Place } from './state'
 
 function hashOf(text: string): string {
@@ -420,14 +421,44 @@ export async function modeCommand($: Engine, at: Place, cfg: Config, args: strin
  * sessions until they change it. Light needs `"light"` in modes.relaxable. A
  * spec build takes Thorough, never Light; an audit or a reverse engineer's
  * investigation takes neither until it ends: the mode is kept and applies then.
+ * In the middle of a change the person is first told what the switch does to
+ * it, and it is made only on their yes.
  */
 export async function setDepth($: Engine, at: Place, cfg: Config, depth: Depth): Promise<string> {
   const loop = await loopOf($)
   if (depth === 'light' && !cfg.modes.relaxable.includes('light')) {
     return 'Light removes the checks at stops and the review, and this repository\'s modes.relaxable does not allow it.'
   }
-  if ((loop.depth ?? 'standard') === depth) {
+  const from = loop.depth ?? 'standard'
+  if (from === depth) {
     return `The mode is already ${DEPTH_NAMES[depth]}.\n${modeStatus(loop)}`
+  }
+  // In the middle of a change the switch is asked, with what it does to this change; with nothing under way it is made at once.
+  // A mode that waits (Light in a spec build, either during an audit or an investigation) changes nothing now: no question.
+  const isNow = modesOf(workOf({ ...loop, depth })).join() !== modesOf(workOf(loop)).join()
+  if (isNow && (loop.changed.length > 0 || loop.review.round > 0)) {
+    const raw = (await policyInForce($, at, undefined, { isRaw: true }).catch(() => null))?.cfg ?? cfg
+    const atDepth = (d: Depth) => {
+      const shaped = { ...loop, depth: d }
+      const railed = withRails(raw, workOf(shaped))
+
+      return { cfg: railed, tier: tierFor(shaped, railed) }
+    }
+    const before = atDepth(from)
+    const after = atDepth(depth)
+    const lines = depthSwitchEffects({
+      from, to: depth, tierFrom: before.tier, tierTo: after.tier, roundsFrom: before.cfg.maxReviewRounds, roundsTo: after.cfg.maxReviewRounds,
+      round: loop.review.round, isCycleOpen: loop.review.cycle.ended !== 'pass', isRunning: loop.review.status === 'running',
+      stopWaitSec: after.cfg.stopTimeoutSec, approversTo: approvers(after.tier, after.cfg), defaultBranch: raw.defaultBranch,
+    })
+    const yes = `Switch to ${DEPTH_NAMES[depth]}`
+    const no = `Keep ${DEPTH_NAMES[from]}`
+    const question = `Switch from ${DEPTH_NAMES[from]} to ${DEPTH_NAMES[depth]} in the middle of this change?\n${lines.map(one => `- ${one}`).join('\n')}`
+    // A switch that removes checks offers Keep first, so Enter keeps them.
+    const picked = await $.ui.ask(question, isDepthRelaxing(from, depth) ? [no, yes] : [yes, no]).catch(() => no)
+    if (picked !== yes) {
+      return `The mode stays ${DEPTH_NAMES[from]}.`
+    }
   }
   const after = await save($, at.root, before => ({ ...before, depth }))
   await record($, at.root, 'mode-set', depth, 'by a person').catch(() => undefined)

@@ -250,6 +250,13 @@ approved, and Light applies once the spec closes. An audit and a reverse
 engineer's investigation keep their own checks; your mode applies once they
 end. Light needs `"light"` in `modes.relaxable`, which the default has.
 
+Changing the mode in the middle of a change is not instant. devloop first
+lists what the switch does to the work under way: the checks at stops, the
+review, the risk, the round limit (Thorough gives a review whose rounds are
+spent one more round), and what can leave unchecked under Light. The switch
+happens only if you confirm. A switch toward Light offers Keep first, so Enter
+keeps the checks. With nothing changed yet, the switch is made at once.
+
 ## Kinds of work
 
 devloop works out what kind of work is under way and adds the checks that

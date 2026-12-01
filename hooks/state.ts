@@ -709,9 +709,10 @@ async function lastBranch($: Engine, root: string): Promise<string> {
  * With a snapshot, its base is used; without one, the base is found the way
  * the snapshot finds it. The base is looked for from the default branch the
  * last policy in force named (the working tree's before the first), and
- * looked for again when the base's own policy names another.
+ * looked for again when the base's own policy names another. `isRaw` leaves
+ * the work mode's rails off (weighing a switch of mode).
  */
-export async function policyInForce($: Engine, at: Place, snap?: Snapshot): Promise<InForce | null> {
+export async function policyInForce($: Engine, at: Place, snap?: Snapshot, options: { isRaw?: boolean } = {}): Promise<InForce | null> {
   const working = at.working
   let found: InForce | null
   if (snap !== undefined && snap.tree !== null) {
@@ -729,6 +730,10 @@ export async function policyInForce($: Engine, at: Place, snap?: Snapshot): Prom
   // With no working copy the repository is opted in exactly when the base has one (C2.1).
   if (working === null) {
     baseOptIn.set(at.root, found !== null)
+  }
+  // `isRaw`: the policy without the mode's rails, for weighing a switch of mode; it is not kept as the policy in force.
+  if (options.isRaw === true) {
+    return found
   }
   // The work mode's rails go on the policy in force (hooks/modes.ts): they only ever tighten it.
   if (found !== null) {
