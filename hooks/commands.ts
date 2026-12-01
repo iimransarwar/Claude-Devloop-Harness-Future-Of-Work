@@ -18,7 +18,7 @@ import type { InstructionFile, LintItem } from './lint'
 import { isCredentialName, isSecretPlace, judgeWrite, liftClause, lintCheck, place, RULES, whereOf } from './rules'
 import { findingsReport, resolveFinding, startReview } from './review'
 import { actorOf, audit, confirm, inputsOf, isFromPerson, keepRecord } from './journal'
-import { modeCommand, workOf } from './work'
+import { modeCommand, modesPicker, workOf } from './work'
 import { costStep, EMPTY_COSTS } from './ledger'
 import type { Costs } from './ledger'
 import {
@@ -84,6 +84,7 @@ export const HELP = `/devloop                 where the change stands and what t
 /devloop cache doctor | report [--all] [--days N] [session] | status
                          cache-guard's own setup scan, cost reports and state (a person's; read-only)
 /devloop mode            the work mode, its side modes and the others; <name> switches, add|drop <name> a side mode
+/devloop modes           pick how detailed the work is (Quick, Standard, Thorough), or the kind of work
 /devloop handoff         append a facts-only handoff entry (kept in the harness's state)
 /devloop handoff show [n]
                          print the last n handoff entries (1 by default)
@@ -1268,6 +1269,9 @@ export async function command($: Engine, e: CommandRunInput, turnId: string | nu
     case 'mode':
       // Anyone may read the mode; only a person switches it (the agent never moves its own rails).
       return { text: arg.trim() !== '' && !isFromPerson(e) ? 'The mode is a person\'s to switch: suggest it to them, and they type /devloop mode <name>.' : await modeCommand($, at, cfg, arg) }
+    case 'modes':
+      // How detailed the work is: a person's choice, in a dialog.
+      return { text: isFromPerson(e) ? await modesPicker($, at, cfg) : 'How detailed the work is is a person\'s choice: they type /devloop modes.' }
     case 'done':
       return done($, at, cfg, e)
     case 'base':

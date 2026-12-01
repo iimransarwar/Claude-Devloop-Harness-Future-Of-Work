@@ -6,7 +6,7 @@ import type { Loop, Work, WorkMode } from '../types'
 export { workOf } from './modes'
 import type { Config } from './config'
 import { confirm } from './journal'
-import { DOC_FILE, HOTFIX_LIMIT, MAIN_ONLY, reproductionAfter, MODE_NAMES, MODES, modeNamed, modesLabel, modesOf, ownWork, planProgress, readPlan, scoreModes, signalsOf, suggestMode, suggestionText, withCommits, workOf } from './modes'
+import { DEPTHS, depthOf, DOC_FILE, HOTFIX_LIMIT, isDepth, MAIN_ONLY, reproductionAfter, MODE_NAMES, MODES, modeNamed, modesLabel, modesOf, ownWork, planProgress, readPlan, scoreModes, signalsOf, suggestMode, suggestionText, withCommits, workOf } from './modes'
 import { matchesAny } from './rules'
 import { PLAN_COMMITS } from './scripts'
 import { baseFor, git, loopOf, note, record, save } from './state'
@@ -204,6 +204,10 @@ export async function decideMode($: Engine, at: Place, cfg: Config, name: string
   if (modesOf(work).includes(mode)) {
     return `${MODES[mode].label} is already in force (${modesLabel(work)}).`
   }
+  // Quick removes the checks at stops and the review: the agent never proposes taking its own checks away.
+  if (mode === 'quick') {
+    return 'Quick mode removes the checks at stops and the review, so only a person chooses it: tell them /devloop modes sets how detailed the work is, and leave the choice to them.'
+  }
   if (cfg.modes.auto === 'off') {
     return 'This repository sets modes.auto to "off": only a person switches, with /devloop mode. Say in your report which mode fits.'
   }
@@ -211,7 +215,8 @@ export async function decideMode($: Engine, at: Place, cfg: Config, name: string
     return `The person already kept ${modesLabel(work).toLowerCase()} over ${MODES[mode].label.toLowerCase()} in this change; it is not asked again. Say in your report why it fits, if it still does.`
   }
   // Beside work under way a new kind of work joins as a side mode, unless the main mode is small fix (no rails to keep) or the agent says otherwise.
-  const isSide = as === 'side' || (as !== 'main' && work.mode !== 'small-fix' && isBusy(loop, work))
+  // A depth (quick, thorough) says how detailed the work is, beside whatever kind it is: always a side mode.
+  const isSide = isDepth(mode) || as === 'side' || (as !== 'main' && work.mode !== 'small-fix' && isBusy(loop, work))
   if (isSide && MAIN_ONLY.includes(mode)) {
     return `${MODES[mode].label} cannot sit beside another mode; propose it as the main mode (as: "main") if it should replace ${MODES[work.mode].label.toLowerCase()}.`
   }
@@ -258,10 +263,15 @@ export async function askPending($: Engine, at: Place): Promise<string | null> {
   }
   const keep = `Keep ${modesLabel(work).toLowerCase()}`
   const yes = pending.isSide === true ? 'Add alongside' : 'Switch'
-  const question = pending.isSide === true
+  // A mode that removes checks says so plainly, and Keep comes first, so Enter never removes a check.
+  const isRelaxing = MODES[pending.mode].isRelaxing
+  const options = isRelaxing ? [keep, yes] : [yes, keep]
+  const question = isRelaxing
+    ? `${pending.why[0]?.toUpperCase() ?? ''}${pending.why.slice(1)}. ${MODES[pending.mode].label} mode removes checks: ${MODES[pending.mode].rails}. ${pending.isSide === true ? `Add it beside ${modesLabel(work).toLowerCase()}` : 'Switch to it'}?`
+    : pending.isSide === true
     ? `${pending.why[0]?.toUpperCase() ?? ''}${pending.why.slice(1)}. Add ${MODES[pending.mode].label.toLowerCase()} as a side mode beside ${modesLabel(work).toLowerCase()}? Its rails join (${MODES[pending.mode].rails}); nothing is removed.`
     : suggestionText(work.mode, { mode: pending.mode, why: pending.why, score: 0, isClose: false, isWorded: false })
-  const answer = await $.ui.ask(question, [yes, keep]).catch(() => keep)
+  const answer = await $.ui.ask(question, options).catch(() => keep)
   await record($, at.root, 'mode-suggested', `${work.mode}->${pending.mode}`, answer === yes ? 'switched' : 'kept').catch(() => undefined)
   // Anything but a yes (a closed dialog, another answer) keeps the mode.
   if (answer !== yes) {
@@ -280,7 +290,8 @@ export async function addSide($: Engine, at: Place, mode: WorkMode, why: string,
     return `${MODES[mode].label} cannot be a side mode.`
   }
   const now = await $.clock.now()
-  const also = [...new Set([...(from.also ?? []), mode])].filter(one => one !== from.mode)
+  // One depth replaces the other: work is quick or thorough, never both.
+  const also = [...new Set([...(from.also ?? []), mode])].filter(one => one !== from.mode && !(isDepth(mode) && isDepth(one) && one !== mode))
   const text = `mode: ${modesLabel(from).toLowerCase()} -> ${modesLabel({ mode: from.mode, also }).toLowerCase()} (${why})`
   await save($, at.root, before => note({ ...before, work: { ...workOf(before), also, pending: null, reproduced: mode === 'bug-fix' ? null : workOf(before).reproduced } }, 'info', text, now))
   $.ui.toast(`devloop: ${text}`, { timeoutMs: 10_000 })
@@ -393,15 +404,95 @@ export async function modeCommand($: Engine, at: Place, cfg: Config, args: strin
 
     return 'Rebuilding: product code is editable. Code copied from the studied source shows as a gate row.'
   }
+  if (word === 'standard') {
+    return setDepth($, at, cfg, 'standard')
+  }
   const mode = modeNamed(word)
   if (mode === null) {
     return `No mode called "${word}". /devloop mode lists them.`
+  }
+  if (isDepth(mode)) {
+    return setDepth($, at, cfg, mode === 'quick' ? 'quick' : 'thorough')
   }
   if (MODES[mode].isRelaxing && !cfg.modes.relaxable.includes(mode)) {
     return `${MODES[mode].label} mode removes rails, and this repository's modes.relaxable does not allow it.`
   }
 
   return switchTo($, at, mode, 'set by a person', true)
+}
+
+/** What each depth does, as the picker and the mode list say it. */
+const DEPTH_LINES = {
+  quick: 'Quick: no checks at stops, no review; guardrails stay',
+  standard: 'Standard: devloop\'s usual checks and one review',
+  thorough: 'Thorough: every test, the full review, up to 3 rounds',
+} as const
+
+/**
+ * How detailed the work is, a person's choice: Quick or Thorough joins the
+ * modes in force as a side mode (one replacing the other), Standard takes
+ * both away. A spec, an audit or a reverse engineer's investigation keeps its
+ * own rails, so none of them takes a depth.
+ */
+export async function setDepth($: Engine, at: Place, cfg: Config, depth: 'quick' | 'standard' | 'thorough'): Promise<string> {
+  const work = workOf(await loopOf($))
+  if (MAIN_ONLY.includes(work.mode) && work.mode !== 'small-fix') {
+    return `${MODES[work.mode].label} keeps its own checks, so it takes no depth: the depth applies once it ends.`
+  }
+  if (depth === 'quick' && !cfg.modes.relaxable.includes('quick')) {
+    return 'Quick mode removes the checks at stops and the review, and this repository\'s modes.relaxable does not allow it.'
+  }
+  if (depthOf(work) === depth) {
+    return `The work is already ${depth} (${modesLabel(work)}).`
+  }
+  if (depth !== 'standard') {
+    return addSide($, at, depth, 'set by a person', true)
+  }
+  const also = (work.also ?? []).filter(one => !DEPTHS.includes(one))
+  await save($, at.root, before => ({ ...before, work: { ...workOf(before), also: (workOf(before).also ?? []).filter(one => !DEPTHS.includes(one)) } }))
+  await record($, at.root, 'mode-switched', `-${depthOf(work)}`, 'by a person').catch(() => undefined)
+
+  return `Mode: ${modesLabel({ mode: work.mode, also })}. Standard: ${DEPTH_LINES.standard.slice('Standard: '.length)}.`
+}
+
+/** The main modes the picker offers by name; any other is typed under Other. */
+const PICKED_KINDS: readonly WorkMode[] = ['small-fix', 'bug-fix', 'feature']
+
+/**
+ * `/devloop modes`: a person picks how detailed the work is (Quick, Standard,
+ * Thorough) in a dialog, or goes on to pick the kind of work. Only a person
+ * opens it; a closed dialog changes nothing.
+ */
+export async function modesPicker($: Engine, at: Place, cfg: Config): Promise<string> {
+  const work = workOf(await loopOf($))
+  const now = depthOf(work)
+  const KIND = 'Change the kind of work'
+  const options = [DEPTH_LINES.quick, DEPTH_LINES.standard, DEPTH_LINES.thorough, KIND]
+  const picked = await $.ui.ask(`How detailed should this work be? Now: ${modesLabel(work)}, ${now}.`, { options, header: 'Depth' }).catch(() => null)
+  if (picked === null) {
+    return 'No change.'
+  }
+  if (picked === DEPTH_LINES.quick || picked === DEPTH_LINES.standard || picked === DEPTH_LINES.thorough) {
+    return setDepth($, at, cfg, picked === DEPTH_LINES.quick ? 'quick' : picked === DEPTH_LINES.standard ? 'standard' : 'thorough')
+  }
+  if (picked !== KIND) {
+    // Typed under Other: a depth or a mode by name.
+    return modeCommand($, at, cfg, picked)
+  }
+  const others = MODE_NAMES.filter(one => !PICKED_KINDS.includes(one) && !DEPTHS.includes(one) && one !== 'spec')
+  const kind = await $.ui.ask(
+    `What kind of work is it? Now: ${MODES[work.mode].label}. Type another under Other: ${others.join(', ')}.`,
+    { options: PICKED_KINDS.map(one => MODES[one].label), header: 'Work' },
+  ).catch(() => null)
+  if (kind === null) {
+    return 'No change.'
+  }
+  const chosen = PICKED_KINDS.find(one => MODES[one].label === kind) ?? modeNamed(kind)
+  if (chosen === null) {
+    return `No mode called "${kind}". /devloop mode lists them.`
+  }
+
+  return modeCommand($, at, cfg, chosen)
 }
 
 /**

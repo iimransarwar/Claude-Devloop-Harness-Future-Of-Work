@@ -9,6 +9,7 @@ import { gate, isShippable, tierFor } from './gate'
 import type { Check, GateFacts } from './gate'
 import { isOnDefault, relative, shipsAt, shipsHere, shipsOf, whereOf } from './rules'
 import type { ShipIntent, Verdict } from './rules'
+import { hasMode, workOf } from './modes'
 import { runRegressions } from './regress'
 import { COMMON_DIRS, otherRepositories, readCommonDirs } from './scripts'
 import { startReview } from './review'
@@ -119,6 +120,10 @@ export async function judgeShipping($: Engine, at: Place, text: string): Promise
   if (tierFor(loop, judging) === 'none' && loop.isBaseKnown) {
     return null
   }
+  // Quick mode (a person's choice): a push to another branch than the default, or a pull request, goes without the gate.
+  if (isQuickShip(loop, intents, snap.branch, judging.defaultBranch)) {
+    return null
+  }
   const proven = await prove($, at)
   if (proven.isSpecChanged) {
     return { rule: 'gate', reason: 'The spec or its feature list changed after it was approved, so no feature counts as passing. A person must reopen it (/devloop spec) and approve it again.' }
@@ -188,5 +193,19 @@ export async function shipsFromHere($: Engine, at: Place, text: string): Promise
   const elsewhere = await foldersElsewhere($, at, folders)
 
   return shipsHere(text, where, folder => elsewhere.has(folder))
+}
+
+/**
+ * Whether Quick mode lets a line ship without the gate: every push names
+ * what it sends and lands on a branch other than the default, and anything
+ * else is a pull request opened or marked ready. A merge, or anything that
+ * lands on the default branch, is judged as in every other mode.
+ */
+export function isQuickShip(loop: Pick<Loop, 'work' | 'phase'>, intents: readonly ShipIntent[], branch: string | null, defaultBranch: string): boolean {
+  if (!hasMode(workOf(loop), 'quick') || intents.length === 0 || pushesToDefault(intents, branch, defaultBranch).length > 0) {
+    return false
+  }
+
+  return intents.every(one => (one.kind === 'push' && !one.isAll && (one.unnamed ?? null) === null) || one.kind === 'pr-create' || one.kind === 'pr-ready')
 }
 

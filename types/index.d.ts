@@ -205,7 +205,7 @@ export type BackgroundRun = { tree: string | null; startedAt: number }
 
 /** Everything the loop knows about the change in progress, per repository. */
 /** A kind of work devloop recognises (hooks/modes.ts). */
-export type WorkMode = 'small-fix' | 'bug-fix' | 'feature' | 'spec' | 'refactor' | 'hotfix' | 'deps' | 'migration' | 'docs' | 'spike' | 'release' | 'reverse' | 'audit'
+export type WorkMode = 'small-fix' | 'bug-fix' | 'feature' | 'spec' | 'refactor' | 'hotfix' | 'deps' | 'migration' | 'docs' | 'spike' | 'release' | 'reverse' | 'audit' | 'quick' | 'thorough'
 
 /** The kind of work under way and how it was decided: kept with the loop, started over when a change closes. */
 export type Work = {

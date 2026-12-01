@@ -131,13 +131,29 @@ describe('guided setup on /devloop', () => {
     expect(w.questions.length).toBe(0)
     expect('/repo/devloop.json' in w.files).toBe(false)
   })
-  test('not a git repository, none below: Cancel is the default and writes nothing', async ($, on) => {
+  test('not a git repository, none below: Enter creates the repository with git init and sets up as in any repository', async ($, on) => {
     const w = world(on, null); w.isGit = false; await start($)
-    expect(await devloop($, '')).toMatch(/Nothing was written/)
+    const said = await devloop($, '')
+    expect(w.questions[0]).toMatch(/isn't a git repository[\s\S]*Create a git repository here \(git init adds a \.git folder and changes no file\)/)
+    expect(w.scripts).toContain('git-init')
+    expect(said.split('\n')[0]).toBe('devloop is set up.')
+    expect(said).not.toMatch(/devloop will only see files Claude edits here/)
+    expect('/repo/devloop.json' in w.files).toBe(true)
+  })
+  test('not a git repository: git init that fails writes nothing and says how to go on', async ($, on) => {
+    const w = world(on, null); w.isGit = false; w.exits['#git-init'] = 1; await start($)
+    expect(await devloop($, '')).toMatch(/git init failed here\. Nothing was written: run `git init` yourself, then \/devloop\./)
     expect('/repo/devloop.json' in w.files).toBe(false)
   })
-  test('not a git repository, none below: Set up anyway asks the three questions and says what devloop cannot see', async ($, on) => {
-    const w = world(on, null); w.isGit = false; w.setupAnswers = ['Set up anyway']; await start($)
+  test('not a git repository: Cancel, or a closed dialog, writes nothing and runs nothing', async ($, on) => {
+    const w = world(on, null); w.isGit = false; w.setupAnswers = ['Cancel', '<dismiss>']; await start($)
+    expect(await devloop($, '')).toMatch(/Setup cancelled\. Nothing was written\./)
+    expect(await devloop($, '')).toMatch(/Setup cancelled\. Nothing was written\./)
+    expect(w.scripts).not.toContain('git-init')
+    expect('/repo/devloop.json' in w.files).toBe(false)
+  })
+  test('not a git repository, none below: Set up without git asks the three questions and says what devloop cannot see', async ($, on) => {
+    const w = world(on, null); w.isGit = false; w.setupAnswers = ['Set up without git']; await start($)
     const said = await devloop($, '')
     expect(said.split('\n')[0]).toBe('devloop is set up.')
     expect(said).toMatch(/devloop will only see files Claude edits here: no diffs, no credential scan, no push gate\./)
@@ -156,7 +172,7 @@ describe('guided setup on /devloop', () => {
     expect(said).toMatch(/No changes yet/)
     expect(said).not.toMatch(/Not a git repository/)
   })
-  test('Set up anyway: the summary says no push gate and promises no push review', async ($, on) => {
+  test('Set up without git (or the old answer, Set up anyway): the summary says no push gate and promises no push review', async ($, on) => {
     const w = world(on, null); w.isGit = false; w.setupAnswers = ['Set up anyway']; await start($)
     const said = await devloop($, '')
     expect(said).toMatch(/no push gate/)

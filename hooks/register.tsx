@@ -34,7 +34,7 @@ import { finishEval, historyOf } from './evals'
 import { foldInbox, heartbeat, stampCall, stampPrompt, stampStop } from './portability'
 import { backstop, firstLine, groundingMode, isLook, isQuestionOfFact, NUDGE, ownWords } from './grounding'
 import { askPending, decideMode, hintLine, modeCommand, modeLine, notePlan, notePlanCommits, noteTouched, weigh, workOf } from './work'
-import { modeWriteRefusal, ownWork } from './modes'
+import { hasMode, modeWriteRefusal, ownWork } from './modes'
 import { checksForChange, isAtLimit, limitLines, NO_LIMIT } from './limits'
 import { countFailedRound, limitNow, notePassing, reachLimit } from './rounds'
 import { audit, auditOf, isFromPerson, keepRecord, listOf, meterCost } from './journal'
@@ -65,7 +65,7 @@ import {
   matchesAny, maybeWrittenByReading, namedPlacesByReading, NEVER_LIFTED, place, relative, shipLookups, shipsOf, strictest, whereOf, writtenPaths, writtenPathsByReading, writesOpenPath,
 } from './rules'
 import type { Placed, Refusal, Where } from './rules'
-import { judgeShipping, shipsFromHere } from './ship'
+import { isQuickShip, judgeShipping, shipsFromHere } from './ship'
 import { computeMetrics, metricsLines } from './report'
 import type { ChangeRecord, Defect, GroundingSession } from './report'
 import { missingDeps } from './spec'
@@ -987,6 +987,10 @@ async function checkShipped($: Engine, at: Place, text: string, actor: Actor, is
   const { loop } = await refresh($, at, judging)
   const tier = tierFor(loop, judging)
   const facts = factsOf(at, policy)
+  // Quick mode let a branch push or a pull request through the gate on purpose: it is not unverified work slipping past.
+  if (isQuickShip(loop, shipped, snap.branch, judging.defaultBranch)) {
+    return null
+  }
   if ((tier === 'none' && loop.isBaseKnown) || isShippable(loop, judging, facts)) {
     // The gate passed the push and what shipped is what it judged: the change is closed for the review cap (Z1). Only a
     // push under both readings, no dry run, not in the background (the fourteenth round, CC-F7).
@@ -2164,15 +2168,19 @@ export const register: Register = on => {
     }
     const cfg = ((await policyInForce($, at, snap)) ?? first).cfg
     // The loop limit (DESIGN 4.16): at the limit the turn may end, once, with its message added; nothing more is handed back.
+    // Quick mode (a person's choice): no checks at this stop, none started in the background, and no review.
+    const isQuick = hasMode(workOf(loop), 'quick')
     const limited = async (result: typeof below): Promise<typeof below> => {
-      await atTurnEnd($, at, cfg, snap.tree, isIdle)
+      if (!isQuick) {
+        await atTurnEnd($, at, cfg, snap.tree, isIdle)
+      }
       await notePassing($, at, snap).catch(() => undefined)
       const told = await reachLimit($, at, cfg, snap.branch)
 
       return told === null ? result : { ...result, additionalContext: [...(result.additionalContext ?? []), told] }
     }
     // The builder said it is blocked: it may stop, and the person was told.
-    if (loop.blocked !== null || cfg.verify.length === 0) {
+    if (loop.blocked !== null || cfg.verify.length === 0 || isQuick) {
       const refreshed = await refresh($, at, cfg)
       // With no checks to run, a review loop that has begun still goes on (11a).
       if (loop.blocked === null) {

@@ -120,7 +120,7 @@ var DEFAULTS = {
   testing: { scope: "targeted" },
   learning: { auto: "trial", repeats: 3, promoteHits: 3, maxTrial: 20, maxRuns: 3, at: "close" },
   library: { save: "auto" },
-  modes: { auto: "apply", plans: ["docs/**/plans/*.md", "plans/*.md", "PLAN.md"], migrations: ["**/migrations/**", "**/migrate/**", "**/*.sql"], references: ["reference/**"], modelCalls: 10, relaxable: ["docs", "spike"] }
+  modes: { auto: "apply", plans: ["docs/**/plans/*.md", "plans/*.md", "PLAN.md"], migrations: ["**/migrations/**", "**/migrate/**", "**/*.sql"], references: ["reference/**"], modelCalls: 10, relaxable: ["docs", "spike", "quick"] }
 };
 var BUILTIN_SECRETS = [
   "**/.claude/cache-guard/handoffs",
@@ -649,10 +649,10 @@ function modes(v, errors) {
     errors.push("modes.modelCalls: expected a whole number from 0 to 100; using 10");
   }
   let relaxable = d.relaxable;
-  if (Array.isArray(v.relaxable) && v.relaxable.every((one) => one === "docs" || one === "spike")) {
+  if (Array.isArray(v.relaxable) && v.relaxable.every((one) => one === "docs" || one === "spike" || one === "quick")) {
     relaxable = v.relaxable;
   } else if (v.relaxable !== undefined) {
-    errors.push('modes.relaxable: expected a list of "docs" and "spike"; using both');
+    errors.push('modes.relaxable: expected a list of "docs", "spike" and "quick"; using all three');
   }
   return { auto, plans: globs("plans"), migrations: globs("migrations"), references: globs("references"), modelCalls, relaxable };
 }
@@ -4598,6 +4598,26 @@ var MODES = {
     isFullTests: false,
     isTestLocked: false,
     reviewBrief: ""
+  },
+  quick: {
+    label: "Quick",
+    summary: "just do the work: no checks at stops, no review",
+    rails: "no checks run when Claude stops and no review rounds start; every guardrail still holds (secrets, protected files, risky commands); a push to a branch other than the default, or a pull request, is not held by the gate, while anything that lands on the default branch still needs a green gate",
+    isRelaxing: true,
+    floor: null,
+    isFullTests: false,
+    isTestLocked: false,
+    reviewBrief: ""
+  },
+  thorough: {
+    label: "Thorough",
+    summary: "the most careful pass: every test, full review, more rounds",
+    rails: "every test runs at each stop, background checks included, waiting up to the full verify time; high risk, so the full review and every specialist run, never the fast critic; up to 3 review rounds",
+    isRelaxing: false,
+    floor: "high",
+    isFullTests: true,
+    isTestLocked: false,
+    reviewBrief: "The person asked for a thorough pass. Read every changed file in full, not only the changed lines; check each behaviour's error paths, edge cases and tests; report anything a careful senior engineer would want fixed before merging."
   }
 };
 var MODE_NAMES = Object.keys(MODES);
@@ -5027,6 +5047,9 @@ function modeRows(loop) {
   const passesNow = (run) => loop.verify.passedOn[run] === loop.tree && loop.tree !== null;
   for (const mode of modesOf(work)) {
     switch (mode) {
+      case "quick":
+        out.push({ label: "Quick mode", isMet: true, note: "no checks ran at stops and no review: a branch push or a pull request goes through; the default branch still needs a green gate" });
+        break;
       case "bug-fix": {
         const run = work.reproduced;
         out.push({
@@ -5328,7 +5351,7 @@ function pushSends(committable, sent, seen = { hidden: [], differs: [], differCo
 }
 
 // hooks/records.ts
-var HARNESS_VERSION = "0.12.1";
+var HARNESS_VERSION = "0.13.0";
 var str = (maxLength = 300) => ({ type: "string", maxLength });
 var text = (maxLength = 300) => ({ type: "string", maxLength });
 var nullableText = (maxLength = 300) => ({ type: ["string", "null"], maxLength });

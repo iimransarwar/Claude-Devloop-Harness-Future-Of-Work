@@ -365,6 +365,9 @@ export function reviewRefusal(loop: Loop, cfg: Config, isReviewedHere: boolean):
   if (hasMode(loop.work, 'spike')) {
     return 'Spike mode: an experiment gets no review; switch to the mode the real work needs (/devloop mode) when it is worth keeping.'
   }
+  if (hasMode(loop.work, 'quick')) {
+    return 'Quick mode: no review rounds start; choose Standard or Thorough (/devloop modes) when this work should be reviewed.'
+  }
 
   return isReviewedHere ? `This tree was already reviewed in round ${loop.review.round}.` : null
 }
@@ -574,6 +577,9 @@ export function modeRows(loop: Loop): Check[] {
   // Each mode in force adds its rows: the main one's and each side mode's.
   for (const mode of modesOf(work)) {
   switch (mode) {
+    case 'quick':
+      out.push({ label: 'Quick mode', isMet: true, note: 'no checks ran at stops and no review: a branch push or a pull request goes through; the default branch still needs a green gate' })
+      break
     case 'bug-fix': {
       const run = work.reproduced
       out.push({
