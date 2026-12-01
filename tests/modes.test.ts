@@ -157,7 +157,7 @@ describe('through the hooks', () => {
     await start($)
     expect(await devloop($, 'mode refactor', { kind: 'plugin', name: 'x' })).toMatch(/a person's to switch/)
     expect(await devloop($, 'mode refactor')).toMatch(/^Mode: Refactor\./)
-    expect(await devloop($, 'mode')).toMatch(/▸ Refactor/)
+    expect(await devloop($, 'mode list')).toMatch(/▸ Refactor/)
     change(w, 'tests/a.test.ts')
     expect((await edit($, '/repo/tests/a.test.ts')).deny ?? '').toMatch(/Refactor mode locks the tests/)
   })
@@ -362,7 +362,7 @@ describe('side modes (a main mode plus side modes: "Bug fix + Refactor")', () =>
     await edit($, '/repo/src/a.ts')
     expect(String((await $.tool.call({ tool: 'mcp__devloop__devloop_mode', mode: 'refactor', reason: 'the fix needs the store split' })).result)).toMatch(/^Mode: Bug fix \+ Refactor\./)
     expect(workIn(w)).toMatchObject({ mode: 'bug-fix', also: ['refactor'] })
-    expect(await devloop($, 'mode')).toMatch(/^Mode: Bug fix \+ Refactor/)
+    expect(await devloop($, 'mode list')).toMatch(/^Mode: Bug fix \+ Refactor/)
     expect(String((await $.tool.call({ tool: 'mcp__devloop__devloop_mode', mode: 'audit', reason: 'x', as: 'side' })).result)).toMatch(/cannot sit beside/)
   })
   test('a person adds and drops side modes; closing the change carries a side mode on as the next main one', async ($, on) => {
@@ -459,29 +459,32 @@ describe('depth: how detailed the work is', () => {
     expect(workIn(w)?.also).toEqual([])
   })
 
-  test('/devloop modes asks how detailed the work should be, and the answer sets it', async ($, on) => {
+  test('/devloop mode on its own asks how detailed the work should be, and the answer sets it', async ($, on) => {
     const w = world(on); await start($)
     w.answer = 'Thorough: every test, the full review, up to 3 rounds'
-    expect(await devloop($, 'modes')).toMatch(/^Mode: Small fix \+ Thorough\./)
+    expect(await devloop($, 'mode')).toMatch(/^Mode: Small fix \+ Thorough\./)
     expect(w.questions.at(-1)).toMatch(/^How detailed should this work be\? Now: Small fix, standard\./)
     w.answer = 'Standard: devloop\'s usual checks and one review'
-    expect(await devloop($, 'modes')).toMatch(/^Mode: Small fix\. Standard:/)
+    expect(await devloop($, 'mode')).toMatch(/^Mode: Small fix\. Standard:/)
   })
 
-  test('/devloop modes goes on to the kind of work, and a kind typed under Other is taken by name', async ($, on) => {
+  test('/devloop mode goes on to the kind of work, and a kind typed under Other is taken by name', async ($, on) => {
     const w = world(on); await start($)
     const answers = ['Change the kind of work', 'Bug fix']
     w.onAsk = () => { w.answer = answers.shift() ?? 'Keep' }
-    expect(await devloop($, 'modes')).toMatch(/^Mode: Bug fix\./)
+    expect(await devloop($, 'mode')).toMatch(/^Mode: Bug fix\./)
     expect(w.questions.at(-1)).toMatch(/^What kind of work is it\? Now: Small fix\. Type another under Other: refactor/)
     const typed = ['Change the kind of work', 'refactor']
     w.onAsk = () => { w.answer = typed.shift() ?? 'Keep' }
-    expect(await devloop($, 'modes')).toMatch(/^Mode: Refactor\./)
+    expect(await devloop($, 'mode')).toMatch(/^Mode: Refactor\./)
   })
 
-  test('only a person opens the picker; Quick is refused where modes.relaxable leaves it out', async ($, on) => {
-    world(on, { ...CONFIG, modes: { ...DEFAULTS.modes, relaxable: ['docs', 'spike'] } }); await start($)
-    expect(await devloop($, 'modes', { kind: 'sdk' })).toMatch(/a person's choice: they type \/devloop modes/)
+  test('only a person gets the menu (the agent reads the list); Quick is refused where modes.relaxable leaves it out', async ($, on) => {
+    const w = world(on, { ...CONFIG, modes: { ...DEFAULTS.modes, relaxable: ['docs', 'spike'] } }); await start($)
+    const asked = w.questions.length
+    expect(await devloop($, 'mode', { kind: 'sdk' })).toMatch(/^Mode: Small fix[\s\S]*\/devloop mode opens a menu/)
+    expect(w.questions.length).toBe(asked)
+    expect(await devloop($, 'mode thorough', { kind: 'sdk' })).toMatch(/a person's to switch/)
     expect(await devloop($, 'mode quick')).toMatch(/modes\.relaxable does not allow it/)
     expect(await devloop($, 'mode thorough')).toMatch(/Thorough/)
   })
@@ -516,6 +519,27 @@ describe('depth: how detailed the work is', () => {
     expect(w.spawned).toEqual([])
     expect((await $.tool.call({ tool: 'Bash', command: 'git push -u origin feature' }) as { deny?: string }).deny).toBeUndefined()
     expect((await $.tool.call({ tool: 'Bash', command: 'git push origin feature:refs/heads/main' }) as { deny?: string }).deny).toBeDefined()
+  })
+})
+
+describe('depth in a spec build, and after a change closes (0.13.1)', () => {
+  test('a spec build takes Thorough, never Quick; the kind of work stays spec build and the stored main mode is untouched', async ($, on) => {
+    const w = world(on); await start($)
+    await devloop($, 'spec login')
+    expect(await devloop($, 'mode quick')).toMatch(/^A spec build runs on the checks you approved, so Quick is not available until the spec closes; Thorough is\./)
+    expect(await devloop($, 'mode thorough')).toMatch(/^Mode: Spec build \+ Thorough\. Thorough adds:/)
+    expect(await devloop($, 'mode thorough')).toMatch(/already thorough/)
+    expect(workIn(w)?.mode).toBe('small-fix')
+    expect(workIn(w)?.also).toEqual(['thorough'])
+    expect(await devloop($, 'mode list')).toMatch(/A spec is open: the kind of work stays spec build until it closes; Thorough can still be chosen\./)
+    expect(await devloop($, 'mode standard')).toMatch(/^Mode: Spec build\. Standard:/)
+    expect(workIn(w)?.also).toEqual([])
+  })
+
+  test('pure: Thorough joins a spec build\'s rails; when a change closes, the depth does not carry over and never becomes the main mode', () => {
+    expect(withRails(DEFAULTS, work({ mode: 'spec', also: ['thorough', 'refactor'] })).maxReviewRounds).toBe(3)
+    expect(promoted(work({ mode: 'bug-fix', also: ['thorough', 'refactor'] }))).toMatchObject({ mode: 'refactor', also: [] })
+    expect(promoted(work({ mode: 'bug-fix', also: ['quick'] }))).toBeUndefined()
   })
 })
 

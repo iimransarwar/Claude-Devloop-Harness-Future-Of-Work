@@ -165,8 +165,7 @@ Just ask the agent for what you want. devloop works in the background.
 | `/devloop spec <name>` | Start a spec for bigger work. |
 | `/devloop approve` | Approve the spec. Its checks lock. |
 | `/devloop review` | Ask for an independent review now. |
-| `/devloop mode` | See the work mode and why; `/devloop mode <name>` switches it; `add` / `drop <name>` for a side mode. |
-| `/devloop modes` | Pick how detailed the work is (Quick, Standard, Thorough), or the kind of work, in a dialog. |
+| `/devloop mode` | A menu: how detailed the work is (Quick, Standard, Thorough) or its kind. `/devloop mode list` shows every mode and why; `/devloop mode <name>` switches straight away; `add` / `drop <name>` for a side mode. |
 | `/devloop done` | Close the change after you have read it. |
 | `/devloop continue` | Let the agent keep going after the loop limit stopped it. |
 | `/devloop learn` | See the rules devloop has proposed from repeated failures. |
@@ -256,8 +255,8 @@ kind of work needs. The mode shows in the bar above the prompt and in
 | Audit | A read-only review, audit or investigation whose result is a report. | The agent changes no files and reports each finding with its evidence. Ends by itself, back to small fix, once the session changes a file. |
 
 **How detailed: Quick, Standard, Thorough.** Beside the kind of work, you
-choose how much checking it gets, with `/devloop modes` (or
-`/devloop mode quick | standard | thorough`):
+choose how much checking it gets, with `/devloop mode` (a menu) or
+`/devloop mode quick | standard | thorough`:
 
 | Depth | What devloop does |
 | --- | --- |
@@ -267,8 +266,10 @@ choose how much checking it gets, with `/devloop modes` (or
 
 Quick and Thorough are side modes: "Bug fix + Thorough" keeps the bug fix's
 checks and adds Thorough's. Choosing one replaces the other, and Standard
-takes both away. A spec, an audit and a reverse engineer's investigation keep
-their own checks and take no depth.
+takes both away. A spec build takes Thorough but never Quick: its checks are
+the ones you approved. An audit and a reverse engineer's investigation keep
+their own checks and take no depth. When a change closes, the next one starts
+at Standard.
 
 **Main and side modes.** A change has one main mode and can have side
 modes, such as "Small fix + Docs" or "Bug fix + Refactor". The checks of

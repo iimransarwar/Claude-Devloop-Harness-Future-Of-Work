@@ -4626,7 +4626,7 @@ function modesOf(work) {
     return [];
   }
   if (work.mode === "spec") {
-    return ["spec"];
+    return (work.also ?? []).includes("thorough") ? ["spec", "thorough"] : ["spec"];
   }
   return [...new Set([work.mode, ...(work.also ?? []).filter((one) => one !== "spec")])];
 }
@@ -5351,7 +5351,7 @@ function pushSends(committable, sent, seen = { hidden: [], differs: [], differCo
 }
 
 // hooks/records.ts
-var HARNESS_VERSION = "0.13.0";
+var HARNESS_VERSION = "0.13.1";
 var str = (maxLength = 300) => ({ type: "string", maxLength });
 var text = (maxLength = 300) => ({ type: "string", maxLength });
 var nullableText = (maxLength = 300) => ({ type: ["string", "null"], maxLength });

@@ -83,8 +83,7 @@ export const HELP = `/devloop                 where the change stands and what t
 /devloop cache uninstall take it out of your user settings again (a person's call)
 /devloop cache doctor | report [--all] [--days N] [session] | status
                          cache-guard's own setup scan, cost reports and state (a person's; read-only)
-/devloop mode            the work mode, its side modes and the others; <name> switches, add|drop <name> a side mode
-/devloop modes           pick how detailed the work is (Quick, Standard, Thorough), or the kind of work
+/devloop mode            a menu: how detailed the work is (Quick, Standard, Thorough) or its kind; list prints every mode; <name> switches, add|drop <name> a side mode
 /devloop handoff         append a facts-only handoff entry (kept in the harness's state)
 /devloop handoff show [n]
                          print the last n handoff entries (1 by default)
@@ -1266,12 +1265,15 @@ export async function command($: Engine, e: CommandRunInput, turnId: string | nu
       return gateCommand($, at)
     case 'findings':
       return findings($, at, cfg, rest, e)
-    case 'mode':
-      // Anyone may read the mode; only a person switches it (the agent never moves its own rails).
-      return { text: arg.trim() !== '' && !isFromPerson(e) ? 'The mode is a person\'s to switch: suggest it to them, and they type /devloop mode <name>.' : await modeCommand($, at, cfg, arg) }
-    case 'modes':
-      // How detailed the work is: a person's choice, in a dialog.
-      return { text: isFromPerson(e) ? await modesPicker($, at, cfg) : 'How detailed the work is is a person\'s choice: they type /devloop modes.' }
+    case 'mode': {
+      // On its own it is a person's menu; anyone may read the list; only a person switches (the agent never moves its own rails).
+      const word = arg.trim()
+      if (word === '') {
+        return { text: isFromPerson(e) ? await modesPicker($, at, cfg) : await modeCommand($, at, cfg, 'list') }
+      }
+
+      return { text: word !== 'list' && !isFromPerson(e) ? 'The mode is a person\'s to switch: suggest it to them, and they type /devloop mode.' : await modeCommand($, at, cfg, arg) }
+    }
     case 'done':
       return done($, at, cfg, e)
     case 'base':

@@ -206,7 +206,7 @@ export async function decideMode($: Engine, at: Place, cfg: Config, name: string
   }
   // Quick removes the checks at stops and the review: the agent never proposes taking its own checks away.
   if (mode === 'quick') {
-    return 'Quick mode removes the checks at stops and the review, so only a person chooses it: tell them /devloop modes sets how detailed the work is, and leave the choice to them.'
+    return 'Quick mode removes the checks at stops and the review, so only a person chooses it: tell them /devloop mode sets how detailed the work is, and leave the choice to them.'
   }
   if (cfg.modes.auto === 'off') {
     return 'This repository sets modes.auto to "off": only a person switches, with /devloop mode. Say in your report which mode fits.'
@@ -358,11 +358,11 @@ export async function modeCommand($: Engine, at: Place, cfg: Config, args: strin
   const loop = await loopOf($)
   const work = workOf(loop)
   const word = args.trim()
-  if (word === '') {
+  if (word === '' || word === 'list') {
     const rows = MODE_NAMES.map(name => `${name === work.mode ? '▸' : (work.also ?? []).includes(name) ? '+' : ' '} ${MODES[name].label.padEnd(18)} ${MODES[name].summary}${MODES[name].isRelaxing && !cfg.modes.relaxable.includes(name) ? ' (not allowed by modes.relaxable)' : ''}`)
     const plan = work.plan === null ? '' : `\nPlan in use: ${work.plan.path} (${planProgress(work.plan)})`
 
-    return [`Mode: ${modesLabel(work)} (${work.reason}${work.isPinned ? ', set by a person' : ''}).${plan}`, '', ...rows, '', '/devloop mode <name> switches the main mode; /devloop mode add <name> and drop <name> add and remove a side mode; /devloop mode auto lets the agent decide again.'].join('\n')
+    return [`Mode: ${modesLabel(work)} (${work.reason}${work.isPinned ? ', set by a person' : ''}).${plan}`, '', ...rows, '', ...(work.mode === 'spec' ? ['A spec is open: the kind of work stays spec build until it closes; Thorough can still be chosen.'] : []), '/devloop mode opens a menu to choose how detailed the work is (Quick, Standard, Thorough) or its kind; /devloop mode <name> switches straight away (quick, standard and thorough set the depth); add <name> and drop <name> add and remove a side mode; auto lets the agent decide again.'].join('\n')
   }
   if (word === 'auto') {
     await save($, at.root, before => ({ ...before, work: { ...workOf(before), isPinned: false, declined: {} } }))
@@ -436,6 +436,25 @@ const DEPTH_LINES = {
  */
 export async function setDepth($: Engine, at: Place, cfg: Config, depth: 'quick' | 'standard' | 'thorough'): Promise<string> {
   const work = workOf(await loopOf($))
+  // A spec build runs on the checks a person approved: Thorough may add to them, nothing takes them away.
+  if (work.mode === 'spec') {
+    if (depth === 'quick') {
+      return 'A spec build runs on the checks you approved, so Quick is not available until the spec closes; Thorough is.'
+    }
+    if (depthOf(work) === depth) {
+      return `The work is already ${depth} (${modesLabel(work)}).`
+    }
+    // The stored work keeps its own main mode (spec build is read from the open spec), so only its side modes change.
+    await save($, at.root, before => {
+      const stored = before.work ?? workOf({ phase: 'idle' })
+      const also = (stored.also ?? []).filter(one => !isDepth(one))
+
+      return { ...before, work: { ...stored, also: depth === 'thorough' ? [...also, 'thorough'] : also } }
+    })
+    await record($, at.root, 'mode-switched', depth === 'thorough' ? 'spec+thorough' : '-thorough', 'by a person').catch(() => undefined)
+
+    return depth === 'thorough' ? `Mode: Spec build + Thorough. Thorough adds: ${MODES.thorough.rails}.` : `Mode: Spec build. Standard: ${DEPTH_LINES.standard.slice('Standard: '.length)}.`
+  }
   if (MAIN_ONLY.includes(work.mode) && work.mode !== 'small-fix') {
     return `${MODES[work.mode].label} keeps its own checks, so it takes no depth: the depth applies once it ends.`
   }
@@ -459,7 +478,7 @@ export async function setDepth($: Engine, at: Place, cfg: Config, depth: 'quick'
 const PICKED_KINDS: readonly WorkMode[] = ['small-fix', 'bug-fix', 'feature']
 
 /**
- * `/devloop modes`: a person picks how detailed the work is (Quick, Standard,
+ * `/devloop mode` on its own: a person picks how detailed the work is (Quick, Standard,
  * Thorough) in a dialog, or goes on to pick the kind of work. Only a person
  * opens it; a closed dialog changes nothing.
  */
