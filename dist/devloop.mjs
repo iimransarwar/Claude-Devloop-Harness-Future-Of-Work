@@ -88,6 +88,7 @@ var DEFAULTS = {
   maxReviewRounds: 2,
   autoReview: true,
   reviewOnFinish: true,
+  openPanelAtStart: true,
   budgetUsd: null,
   instructionMaxLines: 200,
   defaultBranch: "main",
@@ -754,6 +755,7 @@ function parseConfig(text) {
     maxReviewRounds: whole(raw, "maxReviewRounds", DEFAULTS.maxReviewRounds, 10, errors),
     autoReview,
     reviewOnFinish: typeof raw.reviewOnFinish === "boolean" ? raw.reviewOnFinish : (raw.reviewOnFinish !== undefined && errors.push("reviewOnFinish: expected true or false; using true"), DEFAULTS.reviewOnFinish),
+    openPanelAtStart: typeof raw.openPanelAtStart === "boolean" ? raw.openPanelAtStart : (raw.openPanelAtStart !== undefined && errors.push("openPanelAtStart: expected true or false; using true"), DEFAULTS.openPanelAtStart),
     budgetUsd,
     instructionMaxLines: whole(raw, "instructionMaxLines", DEFAULTS.instructionMaxLines, 1e4, errors),
     defaultBranch,
@@ -5326,7 +5328,7 @@ function pushSends(committable, sent, seen = { hidden: [], differs: [], differCo
 }
 
 // hooks/records.ts
-var HARNESS_VERSION = "0.11.2";
+var HARNESS_VERSION = "0.11.3";
 var str = (maxLength = 300) => ({ type: "string", maxLength });
 var text = (maxLength = 300) => ({ type: "string", maxLength });
 var nullableText = (maxLength = 300) => ({ type: ["string", "null"], maxLength });

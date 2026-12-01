@@ -736,6 +736,8 @@ slash command of its own, `/devloop-<action>` (32 in all), so it shows in the `/
 only `doctor`, `cache`, `library` and `help` appear beside `/devloop`. When a
 person types any `/devloop` command in a repository that is set up, it opens
 the Dev loop panel, including in VS Code's narrow Claude panel, and a command that fails shows the real error.
+Escape closes the panel, from inside it or at an idle, empty prompt. A session
+start opens it by itself only where it docks as a sidebar (`openPanelAtStart`).
 
 | Command | What it does |
 | --- | --- |
@@ -895,6 +897,7 @@ error keeps the gate shut until it is fixed.
 | `maxReviewRounds` | `2` | Review rounds in one review cycle before a person must read the change: one review and one check of the fix. A cycle that passes ends, and the next review starts again at round 1. Up to 10. |
 | `fastReview` | `{ "maxFiles": 3, "maxLines": 60, "model": "sonnet" }` | A change that is not high risk and within both limits gets one fast critic: the general reviewer only, on `model` (`null`: the reviewer's own), told to report only what would block a merge. Blocking specialists still run; shadow ones sit out. Bigger or high-risk changes get the full review. |
 | `reviewOnFinish` | `true` | When the agent finishes a medium or high risk small fix and its checks pass at the stop, the change gets its first review without anyone asking. Later rounds follow the one-review rules. |
+| `openPanelAtStart` | `true` | A session start opens the Dev loop panel by itself only where it docks beside the transcript as a sidebar: the terminal's fullscreen layout, as the person's last `/devloop` command found it, or a surface other than the terminal. On the main screen, or before any `/devloop` command has run, it stays closed; the row above the prompt and `/devloop` open it. `false` never opens it unasked. |
 | `autoReview` | `true` | One review per change, when it is ready: the agent calls `devloop_review`, a push or pull request finds no review of the current code (in observe mode the review starts and the push is not held), or a spec build finishes. After a failing round, the next stop that changed the code starts one re-review of the fix. Edits after a pass mark the review out of date and start nothing until the next ready moment. Rounds never start at ordinary stops. When a review cycle ends, devloop posts one summary: the result, what was fixed, what is open for you, and the tests. |
 | `budgetUsd` | `null` | A cost cap per session, against a client-side estimate. |
 | `instructionMaxLines` | `200` | `/devloop doctor` flags instruction files longer than this. |

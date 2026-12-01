@@ -3,7 +3,7 @@ import { expect, test } from 'claude-code/testing'
 import { ACTIONS, failureText } from '../hooks/actions'
 import { HELP } from '../hooks/commands'
 
-import { devloop, start, world } from './world'
+import { change, CONFIG, devloop, start, stop, world } from './world'
 
 test('ACTIONS covers every /devloop <word> in HELP except init, plus help', () => {
   const words = new Set([...HELP.matchAll(/^\/devloop ([a-z]+)/gm)].map(m => m[1]))
@@ -93,4 +93,52 @@ test('the panel\'s Close button closes the Dev loop panel', async ($, on) => {
   await ui.press({ key: 'close' })
   await Promise.resolve(); await Promise.resolve()
   expect(w.closed).toContain('devloop')
+})
+
+// ---------------------------------------------------------------- opening the panel at a session start, and closing it
+
+const PANE_OPEN = { id: 'devloop', title: 'Dev loop', backgroundColor: 'transparent', closeOnEscape: true }
+const panelOpens = (w: ReturnType<typeof world>) => w.openArgs.filter((_, i) => w.opened[i] === 'devloop')
+
+test('/devloop opens the panel so that Escape closes it', async ($, on) => {
+  const w = world(on); await start($); w.opened.length = 0; w.openArgs.length = 0
+  await devloop($, '')
+  expect(panelOpens(w)).toEqual([PANE_OPEN])
+})
+test('a press on the row above the prompt opens the panel focused, Escape closing it', async ($, on) => {
+  const w = world(on); await start($)
+  w.exits['npm test'] = 1
+  change(w, 'src/a.ts')
+  await stop($)
+  w.opened.length = 0; w.openArgs.length = 0
+  await (await $.ui.mount({ plugin: 'devloop', surface: 'terminal', component: 'AbovePrompt', props: { hasSurvey: false } } as never)).press({ key: 'bar-tests' })
+  expect(panelOpens(w)).toEqual([{ ...PANE_OPEN, focus: true }])
+})
+test('a session start before any /devloop command has said the layout leaves the panel closed', async ($, on) => {
+  const w = world(on); await start($)
+  expect(w.opened).not.toContain('devloop')
+})
+test('a session start on the main screen leaves the panel closed: it would sit inline above the prompt', async ($, on) => {
+  const w = world(on); w.store['layout:isFullscreen'] = false; await start($)
+  expect(w.opened).not.toContain('devloop')
+})
+test('a session start in the fullscreen layout opens the panel as a sidebar, Escape closing it', async ($, on) => {
+  const w = world(on); w.store['layout:isFullscreen'] = true; await start($)
+  expect(panelOpens(w)).toEqual([PANE_OPEN])
+})
+test('openPanelAtStart: false keeps the panel closed at a session start, even in the fullscreen layout', async ($, on) => {
+  const w = world(on, { ...CONFIG, openPanelAtStart: false }); w.store['layout:isFullscreen'] = true; await start($)
+  expect(w.opened).not.toContain('devloop')
+})
+test('a person\'s /devloop command keeps the layout it ran in for the next session start', async ($, on) => {
+  const w = world(on); await start($)
+  await $.command.run({ command: 'devloop-help', args: '', origin: { kind: 'composer' }, presentation: { isFullscreen: true, columns: 200 } })
+  expect(w.store['layout:isFullscreen']).toBe(true)
+  await devloop($, 'help')
+  expect(w.store['layout:isFullscreen']).toBe(false)
+})
+test('the agent\'s /devloop leaves the person\'s layout as it was', async ($, on) => {
+  const w = world(on); w.store['layout:isFullscreen'] = true; await start($)
+  await devloop($, 'help', { kind: 'sdk' })
+  expect(w.store['layout:isFullscreen']).toBe(true)
 })
