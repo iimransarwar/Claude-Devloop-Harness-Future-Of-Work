@@ -203,22 +203,50 @@ small-fix --/devloop spec--> spec --/devloop approve (person)--> build --> revie
   `/devloop spec` tells the agent to follow the plugin's `devloop:spec`
   skill. The agent reads the earlier specs in `specs/` and the code first,
   then interviews you in one to three rounds by the kind and size of the
-  work, asking only what the code cannot say. It writes the spec (kind and
-  size, related specs, intent, context, constraints, out of scope, numbered
-  yes-or-no criteria, risks), turns every criterion into a feature check,
-  writes the tests and confirms each check fails for the right reason. A
-  criterion only a person can judge is marked `(checked by a person)`; an
-  unanswered one stays a `[NEEDS CLARIFICATION]` marker. You can also start
-  it in plain words ("let's spec this out"): it asks you to run
-  `/devloop spec <name>` first.
+  work, asking only what the code cannot say: facts it looks up, decisions
+  it asks, and it stops asking once the outcome, the edges, the limits, the
+  proof and the existing system are settled. It puts two or three ways to
+  build the change to you with its pick before it writes the design. It
+  writes the spec (kind and size, related specs, intent, context,
+  constraints, out of scope, numbered yes-or-no criteria, a Design section,
+  risks), turns every criterion into a feature check, writes the tests and
+  confirms each check fails for the right reason. A criterion only a person
+  can judge is marked `(checked by a person)`; an unanswered one stays a
+  `[NEEDS CLARIFICATION]` marker; a guess the agent made for you is marked
+  `[ASSUMED high: …]` (or medium, or low) where it is made. Before it hands
+  the spec over, a read-only `spec-reader` agent that never saw the
+  conversation reads the folder as the builder and lists, ranked, every
+  place it would have to guess; the agent settles each and writes the count
+  under Notes for the reviewer. You can also start it in plain words ("let's
+  spec this out"): it asks you to run `/devloop spec <name>` first.
+
+  The **Design** section is how the change will be built, for a builder who
+  has only the spec folder: Approaches (the ways considered, the pick and
+  why), Architecture, Data model, Behaviour (states and flows), Interfaces
+  (every route, function, command or file, as the tests call it), Screens
+  (text sketches), Failure and edge cases, Security and performance (limits
+  as numbers) and a Glossary. Diagrams are mermaid blocks. A full spec fills
+  every part, may say `None: <why>` for a part that does not apply, and
+  draws its Architecture and Behaviour. A standard spec fills the parts the
+  change touches and writes `Unchanged` under the rest. A lite spec replaces
+  the section with one line, `None: <why>`.
 - **Approve**: you confirm in a dialog. Approval is refused while the spec is
-  unfinished: the template's placeholder, duplicate feature ids, a feature
-  without a `check`, a dependency on no feature, or a `[NEEDS CLARIFICATION]`
-  marker left in SPEC.md. Before the dialog the harness runs every feature
-  check (red before green): checks that already pass are *vacuous*. The
-  dialog lists them, the check-integrity lint of the feature checks (`|| true`
-  and the rest), and the numbered acceptance criteria no feature covers.
-  Approving with any of these is allowed and recorded on the change. The spec
+  unfinished: the template's placeholder (including the Design section's
+  instructions and parts, and the first-reader line), duplicate feature ids,
+  a feature without a `check`, a dependency on no feature, a
+  `[NEEDS CLARIFICATION]` marker left in SPEC.md, or a mermaid diagram that is
+  unclosed, empty or opens with no kind of diagram mermaid draws. A full spec
+  is also refused while a Design part is missing, empty or `None` with no
+  reason; while Approaches, Architecture or Behaviour is left out; or while
+  Architecture or Behaviour has no diagram. A full spec written before
+  0.12, with no Design section at all, is not refused: the dialog says it
+  has none. Before the dialog the harness runs every feature check (red
+  before green): checks that already pass are *vacuous*. The dialog lists
+  them, the check-integrity lint of the feature checks (`|| true` and the
+  rest), the numbered acceptance criteria no feature covers, a missing first-
+  reader check, and the `[ASSUMED …]` guesses the spec makes, high-impact
+  ones word for word (the approved message repeats those). Approving with
+  any of these is allowed and recorded on the change. The spec
   and the existing tests are then locked, and the content hash of every test
   file is kept.
 - **Build**: the agent implements one feature at a time. A feature is marked

@@ -19,6 +19,32 @@ const AWS = `AKIA${'Q3EGRVLN5WZKT7PB'}`
 
 // ---------------------------------------------------------------- approval
 
+test('the approval dialog says what the design lacks and lists the guesses, high-impact ones word for word; the approved message repeats those', async ($, on) => {
+  const w = world(on)
+  await start($)
+  const spec = SPEC.replace('# login\n', '# login\nKind: new feature · Size: full\n')
+    + '\n## Risks and assumptions\n- Lockout lasts [ASSUMED high: fifteen minutes] and the page title is [ASSUMED low: Sign in].\n'
+  await writeSpec($, w, [{ id: 'refuses', description: 'd', check: 'npm test -- refuses', criteria: [1, 2, 3] }], spec)
+  w.exits['npm test -- refuses'] = 1
+  w.answer = 'Not yet'
+  await devloop($, 'approve')
+  const asked = w.questions.at(-1) ?? ''
+  expect(asked).toMatch(/SPEC\.md has no Design section \(it was written before devloop 0\.12, or the section was removed\)/)
+  expect(asked).toMatch(/No first-reader check is written under Notes for the reviewer/)
+  expect(asked).toMatch(/Assumptions the spec makes \(2\): high impact: "fifteen minutes"; low: 1\./)
+  w.answer = 'Approve'
+  expect(await devloop($, 'approve')).toMatch(/High-impact assumptions approved with the spec: "fifteen minutes"\./)
+})
+test('approval is refused while the Design section holds the template\'s text or a diagram would not draw', async ($, on) => {
+  const w = world(on)
+  await start($)
+  const spec = `${SPEC}\n## Design\n(How this will be built, for a builder who has only this folder. Full: fill every part below.)\n\n\`\`\`mermaid\nflowchat LR\n\`\`\`\n`
+  await writeSpec($, w, [{ id: 'refuses', description: 'd', check: 'npm test -- refuses', criteria: [1, 2, 3] }], spec)
+  const said = await devloop($, 'approve')
+  expect(said).toMatch(/cannot be approved yet:[\s\S]*the Design section still holds the template's instructions/)
+  expect(said).toMatch(/opens with "flowchat", which is no kind of diagram mermaid draws/)
+  expect(w.ran).toEqual([])
+})
 test('approval runs every check first: vacuous ones, lint and unmapped criteria are in the dialog, and recorded', async ($, on) => {
   const w = world(on)
   await start($)

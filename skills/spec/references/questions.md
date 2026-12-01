@@ -9,6 +9,37 @@ Questions are for what the code cannot say. Do not ask the person which
 files are involved, which test framework is used or how a test is run: find
 those out by reading the repository, and tell them what you found.
 
+## Facts and decisions
+
+Before you put a question to the person, decide which of these it is:
+
+- **A fact the repository or a document holds** (the framework, the
+  database, how sign-in works today, what another system's API accepts):
+  look it up and state it. Do not ask.
+- **A fact you read but are not sure of** (the code suggests sign-in goes
+  through one module, but you are not certain): say what you found and ask
+  them to confirm it. "Sign-in goes through src/auth/session.ts, so the new
+  page would use that session. Is that right?"
+- **A decision** (what the user should be able to do, which trade-off to
+  take, what is out of scope, how done is judged): ask. Only the person can
+  answer it.
+- **A decision that rests on a fact** (the orders module retries failed
+  payments three times; should refunds do the same?): state the fact, then
+  ask the decision.
+
+A good question builds on what you found: "Orders are soft-deleted today.
+Should a deleted order's attachments go too, or stay for the audit?" beats
+"How should deletion work?". Give your recommendation with a question
+whenever you have one.
+
+## When to stop asking
+
+After each round, rate outcome, edges, limits, proof and today (see the
+skill's step 5) as settled, partly settled or open. Ask next about the
+weakest. Stop when none is open and at most one is partly settled. A spec
+with an open area is not ready to write. A spec that keeps asking after
+every area is settled wastes the person's time.
+
 ## Choosing the kind
 
 Pick the kind from the person's words, then confirm it in one question with
@@ -46,11 +77,17 @@ Round 2, constraints
 - Is there data to create, migrate or keep compatible?
 - Must it run behind a switch, or for only some users at first?
 
-Round 3, acceptance, edge cases and risks
+Round 3, acceptance, design and risks
 - Here are the criteria I would write from your answers: which are wrong,
   and what is missing?
-- What should happen with empty input, very large input, a duplicate, or a
-  user without permission?
+- Here are the ways I see to build it, with my pick: which do you want?
+  (Step 6 of the skill: put this as its own question.)
+- What does a person see at each step? Is there a mock-up, a screen like it
+  elsewhere in the product, or wording that must be used?
+- What states does the main record go through, and who may move it from
+  one to the next?
+- What should happen with empty input, very large input, a duplicate, two
+  people acting at once, or a user without permission?
 - What happens when a step fails half way?
 - What would make you say this is wrong even if every check passed?
 - What are we assuming that nobody has checked?
@@ -74,8 +111,11 @@ Round 2, constraints, mapping and failure
 - Can the same message arrive twice, and must that be harmless?
 - Are there secrets, personal data or rate limits to respect?
 
-Round 3, acceptance, edge cases and risks
+Round 3, acceptance, design and risks
 - Here are the criteria I would write: which are wrong, and what is missing?
+- Here are the ways I see to connect the two sides, with my pick: which do
+  you want?
+- Here is the order of calls I would draw for each exchange: is it right?
 - How do we test it without the real other system (a stub, a recorded
   answer, a sandbox)?
 - What would a partial failure leave behind, and how is it cleaned up?
@@ -90,8 +130,10 @@ Round 1, intent and scope
 - Is anything that depends on the old behaviour (a caller, a report, a
   stored value) to be changed too, or left alone?
 
-Round 2, acceptance and risks
+Round 2, acceptance, design and risks
 - Here are the criteria I would write: which are wrong, and what is missing?
+- Here are the ways I see to make the change, with my pick: which do you
+  want?
 - Which edge case worries you most?
 - Who could be hurt by the change, and how would we find out?
 - What are we assuming that nobody has checked?
@@ -106,9 +148,11 @@ Round 1, the bug
 - Since when, and does it always happen or only sometimes?
 - Is there a workaround people use today?
 
-Round 2, acceptance and risks
+Round 2, acceptance, the fix and risks
 - Criterion 1 is the reproduction as a test. Here it is: is it the case you
   saw?
+- Here is where I think it goes wrong and the ways I see to fix it, with my
+  pick: which do you want?
 - Here are the other criteria I would write: which are wrong, and what is
   missing?
 - Are there similar cases that should be fixed too, or deliberately not?
@@ -134,5 +178,12 @@ such as a check that the old name or file is gone.
 - Name the error path as its own criterion when it matters.
 - A criterion only a person can judge (how it looks, whether a text reads
   well) is kept, marked `(checked by a person)`, and gets no feature.
+- A criterion often reads best as a trigger and a response: "When a
+  manager rejects a request without a reason, the app refuses it with 400
+  and the message 'Give a reason'."
+- Use the names the Design fixes: the same field, route, state and message
+  names in the criteria, the Interfaces, the diagrams and the tests.
 - When the person cannot answer, write `[NEEDS CLARIFICATION: <the
-  question>]` in the spec instead of a criterion you made up.
+  question>]` in the spec instead of a criterion you made up. When you can
+  propose an answer, propose it and mark it `[ASSUMED high: …]` (or medium,
+  or low) until they confirm it.
