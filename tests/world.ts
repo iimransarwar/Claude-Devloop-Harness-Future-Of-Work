@@ -138,6 +138,8 @@ export type World = {
    * item `'<dismiss>'` dismisses that question.
    */
   setupAnswers: string[] | null
+  /** Each dialog's options, in the order offered, beside `questions`. */
+  offered: string[][]
   /** The session's Python version; null answers nothing, so setup skips its cache-guard question. */
   pythonVersion: string | null
   /** Each cache-guard installer run's argv after the script path, and its exit code. */
@@ -185,7 +187,7 @@ export function world(on: On, config: object | null = CONFIG, options: { isClock
     spawned: [], submitted: [], toasts: [], answer: 'Approve', questions: [], store: {}, onAsk: null,
     toolSpecs: [], registered: [], takenCommands: [], contexts: [], usage: { tokens: undefined, window: 1 }, envs: {}, envNames: ['PATH', 'HOME'], toolList: [], appended: [], instructionFiles: [], toolResults: {},
     scriptArgs: {}, ignored: {}, capped: null, hold: null, onHeld: null, unreadable: [], toolErrors: [], hookEnv: {}, diffs: {}, committable: null, headTree: null, hidden: [], differs: [], argvs: [], isDiskListed: false,
-    setupAnswers: null, pythonVersion: null, cacheInstalls: [], cacheInstallExit: 0, logs: [], isGit: true, isSnapshotBroken: false, gitSubfolders: [], failWrite: null, failOpen: false, spawns: [],
+    setupAnswers: null, offered: [], pythonVersion: null, cacheInstalls: [], cacheInstallExit: 0, logs: [], isGit: true, isSnapshotBroken: false, gitSubfolders: [], failWrite: null, failOpen: false, spawns: [],
   }
   on('store.get', (_, e) => ({ value: w.store[e.key] }))
   on('store.set', (_, e) => {
@@ -530,6 +532,7 @@ export function world(on: On, config: object | null = CONFIG, options: { isClock
       const asked = e.questions[0]
       const question = asked?.question ?? ''
       w.questions.push(question)
+      w.offered.push((asked?.options ?? []).map(one => one.label))
       w.onAsk?.()
       if (asked?.header === 'Setup') {
         // The setup's questions are answered one by one; Enter takes the first option.

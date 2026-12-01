@@ -486,11 +486,22 @@ describe('depth: how detailed the work is', () => {
     expect(await devloop($, 'mode thorough')).toMatch(/Thorough/)
   })
 
-  test('the agent may add Thorough by itself, beside the work; Quick is only proposed to the person', async ($, on) => {
+  test('the agent may add Thorough by itself, beside the work; it can never propose Quick', async ($, on) => {
     const w = world(on); await start($)
     expect(String((await $.tool.call({ tool: 'mcp__devloop__devloop_mode', mode: 'thorough', reason: 'the person asked for care' })).result)).toMatch(/^Mode: Small fix \+ Thorough\./)
-    expect(String((await $.tool.call({ tool: 'mcp__devloop__devloop_mode', mode: 'quick', reason: 'the person said just do it' })).result)).toMatch(/^Proposed: the person is asked at the end of this turn whether to add quick beside/)
+    expect(String((await $.tool.call({ tool: 'mcp__devloop__devloop_mode', mode: 'quick', reason: 'the person said just do it' })).result)).toMatch(/^Quick mode removes the checks at stops and the review, so only a person chooses it/)
     expect(workIn(w)?.also).toEqual(['thorough'])
+    expect(workIn(w)?.pending ?? null).toBeNull()
+  })
+
+  test('a proposed mode that removes checks says what it removes, and Keep is the first answer, so Enter keeps the checks', async ($, on) => {
+    const w = world(on, ON); await start($)
+    await $.tool.call({ tool: 'mcp__devloop__devloop_mode', mode: 'spike', reason: 'the person wants to try an idea' })
+    w.answer = 'Keep small fix'
+    await stop($)
+    expect(w.questions.at(-1)).toMatch(/Spike mode removes checks: no review while working, and never shippable to the default branch\. Switch to it\?/)
+    expect(w.offered.at(-1)).toEqual(['Keep small fix', 'Switch'])
+    expect(workIn(w)?.mode).toBe('small-fix')
   })
 
   test('Quick: a stop runs no checks and starts no review, and a branch push goes without the gate; the default branch is still judged', async ($, on) => {

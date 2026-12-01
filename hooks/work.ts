@@ -204,6 +204,10 @@ export async function decideMode($: Engine, at: Place, cfg: Config, name: string
   if (modesOf(work).includes(mode)) {
     return `${MODES[mode].label} is already in force (${modesLabel(work)}).`
   }
+  // Quick removes the checks at stops and the review: the agent never proposes taking its own checks away.
+  if (mode === 'quick') {
+    return 'Quick mode removes the checks at stops and the review, so only a person chooses it: tell them /devloop modes sets how detailed the work is, and leave the choice to them.'
+  }
   if (cfg.modes.auto === 'off') {
     return 'This repository sets modes.auto to "off": only a person switches, with /devloop mode. Say in your report which mode fits.'
   }
@@ -259,10 +263,15 @@ export async function askPending($: Engine, at: Place): Promise<string | null> {
   }
   const keep = `Keep ${modesLabel(work).toLowerCase()}`
   const yes = pending.isSide === true ? 'Add alongside' : 'Switch'
-  const question = pending.isSide === true
+  // A mode that removes checks says so plainly, and Keep comes first, so Enter never removes a check.
+  const isRelaxing = MODES[pending.mode].isRelaxing
+  const options = isRelaxing ? [keep, yes] : [yes, keep]
+  const question = isRelaxing
+    ? `${pending.why[0]?.toUpperCase() ?? ''}${pending.why.slice(1)}. ${MODES[pending.mode].label} mode removes checks: ${MODES[pending.mode].rails}. ${pending.isSide === true ? `Add it beside ${modesLabel(work).toLowerCase()}` : 'Switch to it'}?`
+    : pending.isSide === true
     ? `${pending.why[0]?.toUpperCase() ?? ''}${pending.why.slice(1)}. Add ${MODES[pending.mode].label.toLowerCase()} as a side mode beside ${modesLabel(work).toLowerCase()}? Its rails join (${MODES[pending.mode].rails}); nothing is removed.`
     : suggestionText(work.mode, { mode: pending.mode, why: pending.why, score: 0, isClose: false, isWorded: false })
-  const answer = await $.ui.ask(question, [yes, keep]).catch(() => keep)
+  const answer = await $.ui.ask(question, options).catch(() => keep)
   await record($, at.root, 'mode-suggested', `${work.mode}->${pending.mode}`, answer === yes ? 'switched' : 'kept').catch(() => undefined)
   // Anything but a yes (a closed dialog, another answer) keeps the mode.
   if (answer !== yes) {
