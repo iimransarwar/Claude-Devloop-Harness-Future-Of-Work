@@ -94,6 +94,16 @@ export const MODES: Record<WorkMode, ModeDef> = {
     label: 'Audit', summary: 'a read-only review, audit or investigation whose deliverable is a report',
     rails: 'change no files: the findings go to the person as a report (each with its evidence: file and line, observed or inferred); subagents are briefed read-only; the mode ends by itself (back to small fix) once this session changes a file',
     isRelaxing: false, floor: null, isFullTests: false, isTestLocked: false, reviewBrief: '',
+  },  quick: {
+    label: 'Quick', summary: 'just do the work: no checks at stops, no review',
+    rails: 'no checks run when Claude stops and no review rounds start; every guardrail still holds (secrets, protected files, risky commands); a push to a branch other than the default, or a pull request, is not held by the gate, while anything that lands on the default branch still needs a green gate',
+    isRelaxing: true, floor: null, isFullTests: false, isTestLocked: false, reviewBrief: '',
+  },
+  thorough: {
+    label: 'Thorough', summary: 'the most careful pass: every test, full review, more rounds',
+    rails: 'every test runs at each stop, background checks included, waiting up to the full verify time; high risk, so the full review and every specialist run, never the fast critic; up to 3 review rounds',
+    isRelaxing: false, floor: 'high', isFullTests: true, isTestLocked: false,
+    reviewBrief: 'The person asked for a thorough pass. Read every changed file in full, not only the changed lines; check each behaviour\'s error paths, edge cases and tests; report anything a careful senior engineer would want fixed before merging.',
   },
 }
 
@@ -130,6 +140,24 @@ export function hasMode(work: Pick<Work, 'mode'> & Partial<Pick<Work, 'also'>> |
 /** Modes that cannot sit beside another: a spec has its own locks, an audit changes nothing, a reverse engineer's investigation locks product code. */
 export const MAIN_ONLY: readonly WorkMode[] = ['spec', 'audit', 'reverse', 'small-fix']
 
+/**
+ * How detailed the work is, beside whatever kind of work it is: Quick (no
+ * checks at stops, no review) or Thorough (every test, the full review, more
+ * rounds); neither is Standard, devloop's usual rails. Each is a side mode
+ * only, and one replaces the other.
+ */
+export const DEPTHS: readonly WorkMode[] = ['quick', 'thorough']
+
+/** Whether a mode says how detailed the work is (`DEPTHS`). */
+export const isDepth = (mode: WorkMode): boolean => DEPTHS.includes(mode)
+
+/** The depth in force: Quick, Thorough, or Standard when neither is. */
+export function depthOf(work: Pick<Work, 'mode'> & Partial<Pick<Work, 'also'>> | null | undefined): 'quick' | 'standard' | 'thorough' {
+  const modes = modesOf(work)
+
+  return modes.includes('quick') ? 'quick' : modes.includes('thorough') ? 'thorough' : 'standard'
+}
+
 /** "Small fix + Docs": the main mode's label, then each side mode's. */
 export function modesLabel(work: Pick<Work, 'mode'> & Partial<Pick<Work, 'also'>>): string {
   return modesOf(work).map(one => MODES[one].label).join(' + ')
@@ -165,6 +193,7 @@ export function modeNamed(text: string): WorkMode | null {
     hotfix: 'hotfix', deps: 'deps', dependencies: 'deps', upgrade: 'deps', 'dependency-upgrade': 'deps', migration: 'migration', migrate: 'migration',
     docs: 'docs', doc: 'docs', spike: 'spike', prototype: 'spike', release: 'release', reverse: 'reverse', 're': 'reverse', 'reverse-engineer': 'reverse',
     audit: 'audit', investigate: 'audit', investigation: 'audit', 'read-only': 'audit',
+    quick: 'quick', fast: 'quick', 'just-do-it': 'quick', thorough: 'thorough', detailed: 'thorough', careful: 'thorough', deep: 'thorough',
   }
 
   return aliases[t] ?? null
@@ -525,6 +554,16 @@ export function withRails(cfg: Config, work: WorkFacts | null | undefined): Conf
   let out = cfg
   if (modes.some(one => MODES[one].isFullTests) && cfg.testing.scope !== 'full') {
     out = { ...out, testing: { ...out.testing, scope: 'full' } }
+  }
+  // Thorough: background checks run at the stop, which waits up to the full verify time; never the fast critic; at least 3 review rounds.
+  if (modes.includes('thorough')) {
+    out = {
+      ...out,
+      verify: out.verify.map(({ background: _background, ...step }) => step),
+      stopTimeoutSec: Math.max(out.stopTimeoutSec, out.verifyTimeoutSec),
+      fastReview: { ...out.fastReview, maxFiles: 0, maxLines: 0 },
+      maxReviewRounds: Math.max(out.maxReviewRounds, 3),
+    }
   }
   const settings = work.plan?.settings ?? null
   if (settings !== null && work.plan !== null && modes.includes('feature')) {

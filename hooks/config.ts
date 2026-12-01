@@ -265,7 +265,7 @@ export const DEFAULTS: Config = {
   // Learning runs by itself, but its proposer only once, when a change closes: never at the end of every turn.
   learning: { auto: 'trial', repeats: 3, promoteHits: 3, maxTrial: 20, maxRuns: 3, at: 'close' },
   library: { save: 'auto' },
-  modes: { auto: 'apply', plans: ['docs/**/plans/*.md', 'plans/*.md', 'PLAN.md'], migrations: ['**/migrations/**', '**/migrate/**', '**/*.sql'], references: ['reference/**'], modelCalls: 10, relaxable: ['docs', 'spike'] },
+  modes: { auto: 'apply', plans: ['docs/**/plans/*.md', 'plans/*.md', 'PLAN.md'], migrations: ['**/migrations/**', '**/migrate/**', '**/*.sql'], references: ['reference/**'], modelCalls: 10, relaxable: ['docs', 'spike', 'quick'] },
 }
 
 /**
@@ -976,10 +976,10 @@ function modes(v: unknown, errors: string[]): Config['modes'] {
     errors.push('modes.modelCalls: expected a whole number from 0 to 100; using 10')
   }
   let relaxable = d.relaxable
-  if (Array.isArray(v.relaxable) && v.relaxable.every(one => one === 'docs' || one === 'spike')) {
+  if (Array.isArray(v.relaxable) && v.relaxable.every(one => one === 'docs' || one === 'spike' || one === 'quick')) {
     relaxable = v.relaxable as WorkMode[]
   } else if (v.relaxable !== undefined) {
-    errors.push('modes.relaxable: expected a list of "docs" and "spike"; using both')
+    errors.push('modes.relaxable: expected a list of "docs", "spike" and "quick"; using all three')
   }
 
   return { auto, plans: globs('plans'), migrations: globs('migrations'), references: globs('references'), modelCalls, relaxable }

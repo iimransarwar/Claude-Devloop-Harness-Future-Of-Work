@@ -61,7 +61,7 @@ describe('signals and suggestions', () => {
       'modes.other: unknown field',
       'modes.auto: expected "suggest", "apply" or "off"; using "apply"',
       'modes.modelCalls: expected a whole number from 0 to 100; using 10',
-      'modes.relaxable: expected a list of "docs" and "spike"; using both',
+      'modes.relaxable: expected a list of "docs", "spike" and "quick"; using all three',
       'modes.plans: expected a list of globs; using the default',
     ])
   })
@@ -423,3 +423,88 @@ describe('fixes from the review of 0.10.0', () => {
     expect(workIn(w)?.mode).toBe('audit')
   })
 })
+
+// ---------------------------------------------------------------- depth: Quick, Standard, Thorough (0.13)
+
+describe('depth: how detailed the work is', () => {
+  const verifyWith = { ...DEFAULTS, verify: [{ run: 'npm test', profile: 'fast' as const, when: null }, { run: 'npm run e2e', profile: 'fast' as const, when: null, background: true as const }] }
+
+  test('pure: Thorough tightens every setting that sets the depth; Standard and Quick change none of them', () => {
+    const thorough = withRails(verifyWith, work({ mode: 'bug-fix', also: ['thorough'] }))
+    expect(thorough.verify).toEqual([{ run: 'npm test', profile: 'fast', when: null }, { run: 'npm run e2e', profile: 'fast', when: null }])
+    expect(thorough.stopTimeoutSec).toBe(verifyWith.verifyTimeoutSec)
+    expect(thorough.fastReview).toMatchObject({ maxFiles: 0, maxLines: 0 })
+    expect(thorough.maxReviewRounds).toBe(3)
+    expect(thorough.testing.scope).toBe('full')
+    expect(tierFor(loopWith({ mode: 'small-fix', also: ['thorough'] }), DEFAULTS)).toBe('high')
+    expect(withRails(verifyWith, work({ mode: 'small-fix', also: ['quick'] }))).toEqual(verifyWith)
+    expect(modeNamed('detailed')).toBe('thorough')
+    expect(modeNamed('fast')).toBe('quick')
+  })
+
+  test('pure: Quick shows one gate row, always met, saying what it skipped', () => {
+    expect(modeRows(loopWith({ mode: 'small-fix', also: ['quick'] }))).toEqual([
+      { label: 'Quick mode', isMet: true, note: 'no checks ran at stops and no review: a branch push or a pull request goes through; the default branch still needs a green gate' },
+    ])
+  })
+
+  test('/devloop mode quick, thorough and standard set the depth beside the kind of work; one depth replaces the other', async ($, on) => {
+    const w = world(on); await start($)
+    await devloop($, 'mode bug')
+    expect(await devloop($, 'mode thorough')).toMatch(/^Mode: Bug fix \+ Thorough\./)
+    expect(await devloop($, 'mode quick')).toMatch(/^Mode: Bug fix \+ Quick\./)
+    expect(workIn(w)?.also).toEqual(['quick'])
+    expect(await devloop($, 'mode quick')).toMatch(/already quick/)
+    expect(await devloop($, 'mode standard')).toMatch(/^Mode: Bug fix\. Standard:/)
+    expect(workIn(w)?.also).toEqual([])
+  })
+
+  test('/devloop modes asks how detailed the work should be, and the answer sets it', async ($, on) => {
+    const w = world(on); await start($)
+    w.answer = 'Thorough: every test, the full review, up to 3 rounds'
+    expect(await devloop($, 'modes')).toMatch(/^Mode: Small fix \+ Thorough\./)
+    expect(w.questions.at(-1)).toMatch(/^How detailed should this work be\? Now: Small fix, standard\./)
+    w.answer = 'Standard: devloop\'s usual checks and one review'
+    expect(await devloop($, 'modes')).toMatch(/^Mode: Small fix\. Standard:/)
+  })
+
+  test('/devloop modes goes on to the kind of work, and a kind typed under Other is taken by name', async ($, on) => {
+    const w = world(on); await start($)
+    const answers = ['Change the kind of work', 'Bug fix']
+    w.onAsk = () => { w.answer = answers.shift() ?? 'Keep' }
+    expect(await devloop($, 'modes')).toMatch(/^Mode: Bug fix\./)
+    expect(w.questions.at(-1)).toMatch(/^What kind of work is it\? Now: Small fix\. Type another under Other: refactor/)
+    const typed = ['Change the kind of work', 'refactor']
+    w.onAsk = () => { w.answer = typed.shift() ?? 'Keep' }
+    expect(await devloop($, 'modes')).toMatch(/^Mode: Refactor\./)
+  })
+
+  test('only a person opens the picker; Quick is refused where modes.relaxable leaves it out', async ($, on) => {
+    world(on, { ...CONFIG, modes: { ...DEFAULTS.modes, relaxable: ['docs', 'spike'] } }); await start($)
+    expect(await devloop($, 'modes', { kind: 'sdk' })).toMatch(/a person's choice: they type \/devloop modes/)
+    expect(await devloop($, 'mode quick')).toMatch(/modes\.relaxable does not allow it/)
+    expect(await devloop($, 'mode thorough')).toMatch(/Thorough/)
+  })
+
+  test('the agent may add Thorough by itself, beside the work; Quick is only proposed to the person', async ($, on) => {
+    const w = world(on); await start($)
+    expect(String((await $.tool.call({ tool: 'mcp__devloop__devloop_mode', mode: 'thorough', reason: 'the person asked for care' })).result)).toMatch(/^Mode: Small fix \+ Thorough\./)
+    expect(String((await $.tool.call({ tool: 'mcp__devloop__devloop_mode', mode: 'quick', reason: 'the person said just do it' })).result)).toMatch(/^Proposed: the person is asked at the end of this turn whether to add quick beside/)
+    expect(workIn(w)?.also).toEqual(['thorough'])
+  })
+
+  test('Quick: a stop runs no checks and starts no review, and a branch push goes without the gate; the default branch is still judged', async ($, on) => {
+    const w = world(on); await start($)
+    await devloop($, 'mode quick')
+    await edit($, '/repo/src/a.ts')
+    change(w, 'src/a.ts')
+    w.exits['npm test'] = 1
+    const stopped = await stop($)
+    expect((stopped as { block?: string }).block).toBeUndefined()
+    expect(w.ran).toEqual([])
+    expect(w.spawned).toEqual([])
+    expect((await $.tool.call({ tool: 'Bash', command: 'git push -u origin feature' }) as { deny?: string }).deny).toBeUndefined()
+    expect((await $.tool.call({ tool: 'Bash', command: 'git push origin feature:refs/heads/main' }) as { deny?: string }).deny).toBeDefined()
+  })
+})
+

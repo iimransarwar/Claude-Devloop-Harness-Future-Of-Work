@@ -63,6 +63,7 @@ export function barParts(loop: Loop, cfg: Config, checks: readonly Check[], now?
   const isPlanOpen = plan !== null && plan.done < plan.total && loop.review.status !== 'running' && loop.review.status !== 'fail'
   const review: BarParts['review'] = tier === 'low' ? null
     : hasMode(loop.work, 'spike') ? { text: 'none in a spike', color: 'subtle' }
+    : hasMode(loop.work, 'quick') ? { text: 'none in quick mode', color: 'subtle' }
     : isPlanOpen && plan !== null ? { text: `at the end of the plan (${plan.done}/${plan.total} tasks)`, color: 'subtle' }
     : isFailing || loop.review.status === 'fail' ? { text: '✗ changes asked', color: 'error' }
       : isStale ? { text: 'out of date', color: 'warning' }

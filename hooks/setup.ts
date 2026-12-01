@@ -26,7 +26,7 @@ export const OPTIONS = {
   later: "I'll add it later",
   approvers: ['Just me (recommended)', 'Two people'],
   cache: ['Yes, everything (recommended)', 'Yes, but keep normal replies', 'Not now'],
-  outsideGit: ['Cancel (recommended)', 'Set up anyway'],
+  outsideGit: ['Create a git repository here (recommended)', 'Set up without git', 'Cancel'],
 } as const
 
 const norm = (s: string): string => s.trim().toLowerCase()
@@ -213,7 +213,13 @@ const INTRO =
   "devloop isn't set up here yet. Once it is, it runs your tests each time Claude stops, has a second agent review changes before they ship, and keeps Claude off secrets and risky files. A few questions: Enter takes the recommended answer."
 const STRICT_QUESTION = 'Watch only notes what devloop would have blocked and blocks nothing; Block from the start refuses what its rules forbid. How strict should it be to start?'
 const APPROVERS_QUESTION = 'A risky change needs a person to approve it before it merges; with Two people, someone working alone can never clear one. Who approves risky merges?'
-const OUTSIDE_GIT_QUESTION = `${NOT_GIT} It would only see files Claude edits: no diffs, no credential scan, no push gate. Set it up anyway?`
+const OUTSIDE_GIT_QUESTION = `${NOT_GIT} Without git it would only see files Claude edits: no diffs, no credential scan, no push gate. Create a git repository here (git init adds a .git folder and changes no file), set up without git, or cancel?`
+
+/** Makes the folder a git repository: \`git init\`, which adds a .git folder and touches no other file. */
+const GIT_INIT = `
+# devloop:git-init
+git init -q
+`
 export const CACHE_QUESTION = 'cache-guard (bundled, needs Python) shows how warm your prompt cache is and warns before a cold cache costs you. Installing edits your ~/.claude/settings.json (all projects): it replaces your status line with its own (a backup is kept) and adds hooks. Everything adds cache-expiry notices, makes the Lean (short replies) output style the default, and keeps the cache warm while you are away: about once an hour it wakes Claude for a one-word reply, which uses a little of your quota, and stops after 12 hours or when you are back. Normal replies adds only the notices. Install it?'
 const JUST_ME = { low: 0, medium: 1, high: 1 }
 
@@ -261,7 +267,7 @@ export async function setup($: Engine, e: CommandRunInput): Promise<CommandRunRe
     return { text: 'This repository\'s base branch has a devloop.json, which stays in force although the working tree\'s copy was deleted. Nothing was written: restore it from the base branch (git checkout <base> -- devloop.json) or change it there.' }
   }
   const root = await $.session.root().catch(() => $.session.cwd())
-  const git = await probeGit($, root)
+  let git = await probeGit($, root)
   if (!git.isGit) {
     // Subfolders matter only outside git: there, the repository the person meant is likely one of them.
     if (git.subfolders.length > 0) {
@@ -273,8 +279,18 @@ export async function setup($: Engine, e: CommandRunInput): Promise<CommandRunRe
           : `${NOT_GIT} Found git repositories in ${dirs.join(', ')}: open Claude in one of them and type /devloop. Nothing was written.`,
       }
     }
-    const anyway = await ask($, OUTSIDE_GIT_QUESTION, OPTIONS.outsideGit)
-    if (anyway === null || norm(anyway) !== norm(OPTIONS.outsideGit[1])) {
+    // Enter creates the repository: the one answer that leaves devloop able to see changes (0.13).
+    const answer = await ask($, OUTSIDE_GIT_QUESTION, OPTIONS.outsideGit)
+    const chosen = answer === null ? null : norm(answer)
+    if (chosen === norm(OPTIONS.outsideGit[0]) || chosen === 'git init') {
+      const made = await $.process.run(['bash', '-c', GIT_INIT, 'devloop'], { cwd: root, timeoutMs: 30_000 }).catch(() => null)
+      if (made === null || made.exitCode !== 0) {
+        const why = (made?.stderr ?? '').trim().split('\n')[0] ?? ''
+
+        return { text: `git init failed here${why === '' ? '' : `: ${why}`}. Nothing was written: run \`git init\` yourself, then /devloop.` }
+      }
+      git = { ...git, isGit: true }
+    } else if (chosen !== norm(OPTIONS.outsideGit[1]) && chosen !== 'set up anyway') {
       return { text: CANCELLED }
     }
   }

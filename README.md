@@ -151,8 +151,9 @@ secrets guard and the setup are live.
    have stopped. Reading a secret file is refused in either mode.
 
 If the folder is not a git repository, setup names the git repository inside it
-when there is one and writes nothing. Otherwise it asks whether to cancel or
-set up anyway.
+when there is one and writes nothing. Otherwise it offers to create one here
+with `git init` (the recommended answer: it adds a `.git` folder and changes no
+file), to set up without git, or to cancel.
 
 ## Everyday use
 
@@ -165,6 +166,7 @@ Just ask the agent for what you want. devloop works in the background.
 | `/devloop approve` | Approve the spec. Its checks lock. |
 | `/devloop review` | Ask for an independent review now. |
 | `/devloop mode` | See the work mode and why; `/devloop mode <name>` switches it; `add` / `drop <name>` for a side mode. |
+| `/devloop modes` | Pick how detailed the work is (Quick, Standard, Thorough), or the kind of work, in a dialog. |
 | `/devloop done` | Close the change after you have read it. |
 | `/devloop continue` | Let the agent keep going after the loop limit stopped it. |
 | `/devloop learn` | See the rules devloop has proposed from repeated failures. |
@@ -252,6 +254,21 @@ kind of work needs. The mode shows in the bar above the prompt and in
 | Release | Cutting a version. | Every test runs. The version and the changelog must change together. Tagging stays yours. |
 | Reverse engineer | Understand how something works, then build your own version from the concepts. | First investigate: product code is read-only and findings go in a ledger. You approve the rebuild (`/devloop mode rebuild`), which needs parity checks. Code copied from the studied source shows as a gate row. |
 | Audit | A read-only review, audit or investigation whose result is a report. | The agent changes no files and reports each finding with its evidence. Ends by itself, back to small fix, once the session changes a file. |
+
+**How detailed: Quick, Standard, Thorough.** Beside the kind of work, you
+choose how much checking it gets, with `/devloop modes` (or
+`/devloop mode quick | standard | thorough`):
+
+| Depth | What devloop does |
+| --- | --- |
+| Quick | No checks when Claude stops and no review. Every guardrail still holds (secret files, protected files, risky commands). A push to a branch other than the default, or a pull request, goes through; anything that lands on the default branch still needs a green gate. Only you can choose it. |
+| Standard | The usual checks and review, as the kind of work sets them. The default. |
+| Thorough | Every test runs at each stop, background checks included; the change counts as high risk, so it gets the full review and every specialist, never the fast critic; up to 3 review rounds. The agent may add it by itself when you ask for care. |
+
+Quick and Thorough are side modes: "Bug fix + Thorough" keeps the bug fix's
+checks and adds Thorough's. Choosing one replaces the other, and Standard
+takes both away. A spec, an audit and a reverse engineer's investigation keep
+their own checks and take no depth.
 
 **Main and side modes.** A change has one main mode and can have side
 modes, such as "Small fix + Docs" or "Bug fix + Refactor". The checks of
