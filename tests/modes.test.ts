@@ -6,7 +6,7 @@ import { describe, expect, test } from 'claude-code/testing'
 import { DEFAULTS, parseConfig } from '../hooks/config'
 import { modeRows, tierFor } from '../hooks/gate'
 import {
-  copiedRuns, depthNamed, isPlanCheckDue, modeNamed, modesOf, modeWriteRefusal, ownWork, promoted, reproductionAfter, planSettings, ranNoTests, readPlan, referenceLines, scoreModes, signalsOf, suggestMode, withRails, workOf,
+  copiedRuns, depthNamed, depthSwitchEffects, isPlanCheckDue, modeNamed, modesOf, modeWriteRefusal, ownWork, promoted, reproductionAfter, planSettings, ranNoTests, readPlan, referenceLines, scoreModes, signalsOf, suggestMode, withRails, workOf,
 } from '../hooks/modes'
 import type { Signals } from '../hooks/modes'
 import { classify } from '../hooks/output'
@@ -536,3 +536,76 @@ describe('the person\'s mode: Light, Standard, Thorough', () => {
     expect(promoted(work({ mode: 'bug-fix', also: ['light'] }))).toBeUndefined()
   })
 })
+
+describe('a mid-change switch of the person\'s mode says what it does first, and waits for the person', () => {
+  const base = { tierFrom: 'medium' as const, tierTo: 'medium' as const, roundsFrom: 2, roundsTo: 2, round: 0, isCycleOpen: false, isRunning: false, stopWaitSec: 600, approversTo: 'merge once the gate is green', defaultBranch: 'main' }
+
+  test('pure: Standard to Thorough names every test, the risk and the round limit, and the round a spent review gets back', () => {
+    const text = depthSwitchEffects({ ...base, from: 'standard', to: 'thorough', tierTo: 'high', roundsTo: 3, round: 2, isCycleOpen: true, approversTo: 'one person other than the author approves and merges' }).join('\n')
+    expect(text).toContain('The next stop runs every test, background checks included, and waits for them (up to 600s).')
+    expect(text).toContain('Risk goes from medium to high: the full review, never the fast critic; one person other than the author approves and merges.')
+    expect(text).toContain('Review rounds allowed: 3 (was 2); this change has used 2, so 1 more can run.')
+  })
+
+  test('pure: to Light says what stops, what still holds, and what can leave unchecked', () => {
+    const text = depthSwitchEffects({ ...base, from: 'standard', to: 'light', round: 1, isRunning: true }).join('\n')
+    expect(text).toContain('No checks run when Claude stops, and no background checks start.')
+    expect(text).toContain('No review round starts by itself (round 1, running now, still gives its verdict); /devloop review still starts one.')
+    expect(text).toContain('A push to a branch other than main, or a pull request, goes out unchecked; anything that lands on main still needs a green gate.')
+  })
+
+  test('pure: Thorough back to Standard after its third round leaves the review spent', () => {
+    const text = depthSwitchEffects({ ...base, from: 'thorough', to: 'standard', tierFrom: 'high', roundsFrom: 3, round: 3, isCycleOpen: true }).join('\n')
+    expect(text).toContain('Risk goes back from high to medium.')
+    expect(text).toContain('Review rounds allowed: 2 (was 3); this change has used 3, so its review counts as spent and a person reads the change.')
+    expect(text).toContain('Background checks go back to running after the stop')
+  })
+
+  test('pure: from Light, what went out under it is said', () => {
+    expect(depthSwitchEffects({ ...base, from: 'light', to: 'standard' }).join('\n')).toContain('The next stop checks the code as it is now; branch pushes or pull requests made under Light have already gone out unchecked.')
+  })
+
+  test('with a change under way the switch is asked, with its effects; Keep leaves the mode, Switch sets it', async ($, on) => {
+    const w = world(on); await start($)
+    await edit($, '/repo/src/a.ts')
+    change(w, 'src/a.ts')
+    await stop($)
+    w.answer = 'Keep Standard'
+    expect(await devloop($, 'mode thorough')).toBe('The mode stays Standard.')
+    expect(w.questions.at(-1)).toMatch(/^Switch from Standard to Thorough in the middle of this change\?\n- The next stop runs every test/)
+    expect(w.offered.at(-1)).toEqual(['Switch to Thorough', 'Keep Standard'])
+    expect(depthIn(w)).toBeUndefined()
+    w.answer = 'Switch to Thorough'
+    expect(await devloop($, 'mode thorough')).toMatch(/^Mode: Thorough\./)
+    expect(depthIn(w)).toBe('thorough')
+  })
+
+  test('a switch that removes checks offers Keep first, so Enter keeps them', async ($, on) => {
+    const w = world(on); await start($)
+    await edit($, '/repo/src/a.ts')
+    change(w, 'src/a.ts')
+    await stop($)
+    w.answer = 'Keep Standard'
+    await devloop($, 'mode light')
+    expect(w.offered.at(-1)).toEqual(['Keep Standard', 'Switch to Light'])
+    expect(depthIn(w)).toBeUndefined()
+  })
+
+  test('a mode that waits for the work to end (Light in a spec build) is set without the question', async ($, on) => {
+    const w = world(on); await start($)
+    await devloop($, 'spec login')
+    change(w, 'specs/login/SPEC.md')
+    await stop($)
+    const asked = w.questions.length
+    expect(await devloop($, 'mode light')).toMatch(/^Mode: Light \(a spec build runs on the checks you approved, so it applies once the spec closes\)\./)
+    expect(w.questions.length).toBe(asked)
+  })
+
+  test('with nothing under way the switch is made at once, as before', async ($, on) => {
+    const w = world(on); await start($)
+    const asked = w.questions.length
+    expect(await devloop($, 'mode thorough')).toMatch(/^Mode: Thorough\./)
+    expect(w.questions.length).toBe(asked)
+  })
+})
+
