@@ -176,9 +176,11 @@ export function isWideDelta(delta: string): boolean {
  * specialist whose `when` matches a changed file. Resolves to a line saying
  * what happened; the verdicts arrive later, at each reviewer's `turn.complete`.
  * At the loop limit (DESIGN 4.16) a round the agent or auto-review starts is
- * refused with the limit's message; a person's own runs.
+ * refused with the limit's message; a person's own runs. `isFresh`: the
+ * person said yes to a fresh review of a change whose review stopped (its
+ * rounds spent, or stalled): round 1 of a new cycle.
  */
-export async function startReview($: Engine, at: Place, isAuto: boolean, isPerson = false): Promise<string> {
+export async function startReview($: Engine, at: Place, isAuto: boolean, isPerson = false, isFresh = false): Promise<string> {
   // The policy in force (the base branch's) names the reviewers and their models, so a change cannot drop its own specialist.
   const found = await snapshotInForce($, at)
   if (found === null) {
@@ -190,10 +192,10 @@ export async function startReview($: Engine, at: Place, isAuto: boolean, isPerso
   if (loop.review.status === 'running') {
     return `Review round ${loop.review.round} is already running.`
   }
-  if (isStallSpent(loop.review)) {
+  if (!(isFresh && isPerson) && isStallSpent(loop.review)) {
     return STALLED_TEXT
   }
-  if (isCapSpent(loop.review, cfg)) {
+  if (!(isFresh && isPerson) && isCapSpent(loop.review, cfg)) {
     return capText(cfg)
   }
   if (loop.tier === 'none') {
@@ -204,7 +206,7 @@ export async function startReview($: Engine, at: Place, isAuto: boolean, isPerso
     return refused
   }
   // The first round of a change, or the first after a cycle that passed, is round 1 of a new cycle (rules 5, 15).
-  const isNewCycle = loop.review.round === 0 || loop.review.cycle.ended === 'pass'
+  const isNewCycle = loop.review.round === 0 || loop.review.cycle.ended === 'pass' || (isFresh && isPerson)
   const round = (isNewCycle ? 0 : loop.review.round) + 1
   // Round 2 and later reads the fix: the diff since the tree the cycle's last settled round read (decision 8).
   // A delta that moved much of the change is a new change in all but name: the round reads it whole (and still re-checks the open findings).
@@ -271,7 +273,12 @@ export async function startReview($: Engine, at: Place, isAuto: boolean, isPerso
     // A reviewer that could not start last round is started again: that finding ends. One whose answer could not be read stays for a person.
     let findings = before.findings.map(one => (isRestartable(one) && one.status === 'open' ? { ...one, status: 'closed' as const } : one))
     // A new cycle starts with no stall and no loop, its first finding id the next one (rule 5).
-    const reset = isNewCycle ? { stalled: 0, isStalled: false, isLooping: false, cycle: { ...FRESH.review.cycle, from: nextIdOf(before.findings) } } : {}
+    // A fresh review a person started over a stopped cycle carries that cycle's open findings: the new cycle starts at the first of them,
+    // so its summary names them, and the stopped cycle's rounds are kept for the change record.
+    const carried = isFresh && isPerson ? before.findings.filter(one => one.status === 'open').map(one => Number(one.id.replace(/\D/g, ''))).filter(n => Number.isFinite(n) && n > 0) : []
+    const from = Math.min(nextIdOf(before.findings), ...carried)
+    const restarted = isFresh && isPerson ? { restartedRounds: (before.review.restartedRounds ?? 0) + before.review.round } : {}
+    const reset = isNewCycle ? { stalled: 0, isStalled: false, isLooping: false, ...restarted, cycle: { ...FRESH.review.cycle, from } } : {}
     for (const name of missing) {
       findings = [...findings, harnessFinding(name, `the ${name} reviewer could not start`, round, nextIdOf(findings), true)]
     }

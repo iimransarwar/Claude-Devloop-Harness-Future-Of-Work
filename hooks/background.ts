@@ -19,7 +19,9 @@ import { classify, distill, infraAdvice } from './output'
 import { countFailedRound, reachLimit } from './rounds'
 import { backgroundFor, matchesAny } from './rules'
 import { hasMode } from './modes'
-import { checkArgv, coveredKeys, credentialNames, failuresOf, keepOutput, loopOf, note, record as recordEvent, save, snapshot } from './state'
+import { checkArgv, clearProgress, coveredKeys, credentialNames, dropProgress, failuresOf, keepOutput, loopOf, note, record as recordEvent, runningOf, save, setProgress, snapshot } from './state'
+import { progressAfter, shownOf, startReading } from './progress'
+import type { Reading } from './progress'
 import type { Engine, Place } from './state'
 import { ago } from './testruns'
 
@@ -31,6 +33,12 @@ type Live = {
   key: string | null
   isCancelled: boolean
   isIdle: () => boolean
+  /** A person started it (Run checks): its failure counts no failed round and wakes no turn. */
+  isPersons: boolean
+  /** What the run has printed so far (null before it starts), when it last printed, and when the Tests tab was last written. */
+  reading: Reading | null
+  printedAt: number | null
+  shownAt: number
 }
 
 /** The runs going in this process, by root and check. A `loop.background` entry with none here is dead: its child went with a session or the module. */
@@ -41,6 +49,9 @@ const settling = new Set<Promise<void>>()
 
 const idOf = (root: string, run: string): string => `${root}\n${run}`
 
+/** The least time between two writes of a running check's progress: each write redraws the pane. */
+const PROGRESS_MS = 1000
+
 /**
  * What the agent is told after a background failure on its tree: it runs
  * again once the code changes, never by itself on the same code. A flaky
@@ -49,7 +60,7 @@ const idOf = (root: string, run: string): string => `${root}\n${run}`
 export const RERUN_ADVICE = 'Fix the failure and stop: the check runs again in the background after a stop that changed the code. On the same code it does not run again by itself; if the failure is a flaky test, say so and stop, and the person re-runs it (/devloop verify, or Run checks in the Tests tab) or sets "retries" on the check in devloop.json.'
 
 /** What a stored loop says when a run ended with the session or the plugin, before it could be recorded. */
-const abandoned = (run: string): string => `background: ${run} did not finish (the session or plugin ended); it starts again at the next stop, unless it had already failed on this code (then a person re-runs it with /devloop verify)`
+const abandoned = (run: string): string => `background: ${run} did not finish (the session or plugin ended); it starts again at the next stop, unless it already had a result on this code (then a person re-runs it with /devloop verify)`
 
 /** Whether the check has a result on the tree: a pass, or a run recorded on it whose tree did not change while it ran (rule 1). */
 function hasResult(loop: Loop, run: string, tree: string): boolean {
@@ -80,13 +91,13 @@ function cancel($: Engine, id: string): void {
  * says, when a run ends, whether the main loop has no turn going, so a
  * failure may wake it.
  */
-export async function startBackground($: Engine, at: Place, cfg: Config, tree: string | null, isIdle: () => boolean, again: readonly string[] = []): Promise<string[]> {
+export async function startBackground($: Engine, at: Place, cfg: Config, tree: string | null, isIdle: () => boolean, again: readonly string[] = [], isPersons = false): Promise<string[]> {
   if (tree === null) {
     return []
   }
   const loop = await loopOf($)
-  // `again`: the checks a person asked to run once more on this tree (rerunBackground); a pass on it is never run again.
-  const isAgain = (run: string): boolean => again.includes(run) && loop.verify.passedOn[run] !== tree
+  // `again`: the checks a person asked to run once more on this tree (rerunBackground), a pass on it included.
+  const isAgain = (run: string): boolean => again.includes(run)
   // A person's re-run starts only what they asked for; a stop starts what has no result on the tree.
   const due = backgroundFor(cfg.verify, loop.changed).filter(step => (again.length > 0 ? isAgain(step.run) : !hasResult(loop, step.run, tree)) && live.get(idOf(at.root, step.run))?.tree !== tree)
   if (due.length === 0) {
@@ -109,7 +120,7 @@ export async function startBackground($: Engine, at: Place, cfg: Config, tree: s
       carried.push(step.run)
       continue
     }
-    const one: Live = { stream: null, tree, startedAt: now, key, isCancelled: false, isIdle }
+    const one: Live = { stream: null, tree, startedAt: now, key, isCancelled: false, isIdle, isPersons, reading: null, printedAt: null, shownAt: Number.NEGATIVE_INFINITY }
     live.set(id, one)
     started.push({ run: step.run, one, wasLive })
   }
@@ -137,27 +148,70 @@ export async function startBackground($: Engine, at: Place, cfg: Config, tree: s
   return started.filter(({ one }) => !one.isCancelled).map(({ run }) => run)
 }
 
-/**
- * A person's re-run (`/devloop verify`, the Tests tab's Run checks): starts
- * again each background check that failed or could not run on `tree` and is
- * not running there now. A check that passed there is never run again. The
- * agent is not woken by its end, and a failure on the same tree that failed
- * before counts no further failed round. Returns the commands started.
- */
-export async function rerunBackground($: Engine, at: Place, cfg: Config, tree: string | null): Promise<string[]> {
+/** The background checks that apply to the change and that this session is running on `tree` now, with when each started. */
+export async function runningHere($: Engine, at: Place, cfg: Config, tree: string | null): Promise<{ run: string; startedAt: number }[]> {
   if (tree === null) {
     return []
   }
   const loop = await loopOf($)
-  const again = backgroundFor(cfg.verify, loop.changed)
-    .map(step => step.run)
-    .filter(run => {
-      const last = loop.verify.runs[run]
 
-      return loop.verify.passedOn[run] !== tree && last !== undefined && last.tree === tree && !last.isOlderTree && last.outcome !== 'pass'
-    })
+  return backgroundFor(cfg.verify, loop.changed).flatMap(step => {
+    const one = live.get(idOf(at.root, step.run))
 
-  return again.length === 0 ? [] : startBackground($, at, cfg, tree, () => false, again)
+    return one !== undefined && one.tree === tree && !one.isCancelled ? [{ run: step.run, startedAt: one.startedAt }] : []
+  })
+}
+
+/**
+ * A person's run (`/devloop verify`, the Tests tab's Run checks): starts
+ * again every background check that applies to the change, whatever its last
+ * result on `tree`. One this session is running on it now is left to finish
+ * (`running`), unless it is in `restart` (the person said to start it
+ * again): that run is ended first, and nothing of it is recorded. A run with
+ * no child going here (its session or module ended) is started again. Its
+ * end wakes no turn and its failure counts no failed round: the loop limit
+ * counts the agent's rounds, not a person's runs.
+ */
+export async function rerunBackground($: Engine, at: Place, cfg: Config, tree: string | null, restart: readonly string[] = []): Promise<{ started: string[]; running: string[] }> {
+  if (tree === null) {
+    return { started: [], running: [] }
+  }
+  const loop = await loopOf($)
+  const all = backgroundFor(cfg.verify, loop.changed).map(step => step.run)
+  for (const run of all.filter(one => restart.includes(one))) {
+    cancel($, idOf(at.root, run))
+  }
+  const running = all.filter(run => live.get(idOf(at.root, run))?.tree === tree)
+  const again = all.filter(run => !running.includes(run))
+
+  return { started: again.length === 0 ? [] : await startBackground($, at, cfg, tree, () => false, again, true), running }
+}
+
+/**
+ * One tick of the Tests tab (the activity timer's, every 400ms): each run
+ * going in this process whose progress was last written a second or more ago
+ * is written again, what it printed since included. So a run that has gone
+ * quiet shows its last lines, and the times the tab reads keep moving.
+ */
+export async function progressTick($: Engine): Promise<void> {
+  if (live.size === 0) {
+    return
+  }
+  const now = await $.clock.now()
+  for (const [id, one] of [...live.entries()]) {
+    if (one.reading !== null && !one.isCancelled && now - one.shownAt >= PROGRESS_MS) {
+      await showProgress($, id.slice(0, id.indexOf('\n')), id.slice(id.indexOf('\n') + 1), one, now)
+    }
+  }
+}
+
+/** Writes a run's progress for the Tests tab, unless the run has ended meanwhile. */
+async function showProgress($: Engine, root: string, run: string, one: Live, now: number): Promise<void> {
+  if (one.reading === null || one.isCancelled || live.get(idOf(root, run)) !== one) {
+    return
+  }
+  one.shownAt = now
+  await setProgress($, root, run, { ...shownOf(one.reading), startedAt: one.startedAt, ...(one.printedAt === null ? {} : { at: one.printedAt }) }).catch(() => undefined)
 }
 
 /**
@@ -170,6 +224,7 @@ export async function abandonBackground($: Engine, at: Place): Promise<void> {
   for (const id of [...live.keys()].filter(one => one.startsWith(`${at.root}\n`))) {
     cancel($, id)
   }
+  await clearProgress($, at.root).catch(() => undefined)
   if (Object.keys((await loopOf($)).background).length === 0) {
     return
   }
@@ -223,16 +278,30 @@ async function life($: Engine, at: Place, cfg: Config, run: string, one: Live): 
   for (let attempt = 0; attempt <= retries; attempt += 1) {
     chunks = []
     ended = null
+    // What it has printed so far, for the Tests tab: written at once (nothing printed yet), then as it prints, at most about
+    // once a second; the activity timer's tick (progressTick) writes what a run that went quiet printed last. Each attempt starts afresh.
+    one.reading = startReading()
+    one.printedAt = null
     try {
       const stream = $.process.spawn({ argv: checkArgv(run, cfg.checkEnv), cwd: at.root })
       one.stream = stream
+      // The child starts at the stream's first pull: asked for before anything is written, so nothing delays the start.
+      let pulled = stream.next()
+      await showProgress($, at.root, run, one, await $.clock.now().catch(() => 0))
       for (;;) {
-        const piece = await stream.next()
+        const piece = await pulled
         if (piece.done === true) {
           ended = piece.value
           break
         }
+        pulled = stream.next()
         chunks.push(piece.value.text)
+        one.reading = progressAfter(one.reading, piece.value.text)
+        const now = await $.clock.now().catch(() => one.shownAt)
+        one.printedAt = now
+        if (now - one.shownAt >= PROGRESS_MS) {
+          await showProgress($, at.root, run, one, now)
+        }
       }
     } catch (error) {
       if (!one.isCancelled) {
@@ -251,6 +320,8 @@ async function life($: Engine, at: Place, cfg: Config, run: string, one: Live): 
     live.delete(id)
   }
   if (one.isCancelled) {
+    await dropProgress($, at.root, run, one.startedAt).catch(() => undefined)
+
     return
   }
   const full = chunks.join('')
@@ -259,6 +330,8 @@ async function life($: Engine, at: Place, cfg: Config, run: string, one: Live): 
   })
   settling.add(written)
   await written
+  // Its record is written: the Tests tab shows the result in place of the progress.
+  await dropProgress($, at.root, run, one.startedAt).catch(() => undefined)
   settling.delete(written)
 }
 
@@ -295,7 +368,7 @@ async function finish($: Engine, at: Place, cfg: Config, run: string, one: Live,
   const now = await $.clock.now()
   const saved = await keepOutput($, at, run, raw)
   // A report file says nothing of which run wrote it: it is read only when no other background check was running beside this one.
-  const isAlone = Object.keys((await loopOf($)).background).every(other => other === run)
+  const isAlone = Object.keys((await loopOf($)).background).every(other => other === run) && Object.keys(await runningOf($, at.root).catch(() => ({}))).every(other => other === run)
   const failures = outcome === 'fail' ? await failuresOf($, at, named, one.startedAt, isAlone).catch(() => null) : null
   const record: CheckRecord = {
     tree: one.tree,
@@ -322,7 +395,10 @@ async function finish($: Engine, at: Place, cfg: Config, run: string, one: Live,
     const covered = Object.fromEntries(Object.entries(before.verify.covered ?? {}).filter(([command]) => command !== run || !isHere))
     const verify = {
       ...before.verify,
-      passedOn: isPass ? { ...before.verify.passedOn, [run]: one.tree } : before.verify.passedOn,
+      // A real failure on the tree it passed on before (a person's run again): that pass no longer stands.
+      passedOn: isPass ? { ...before.verify.passedOn, [run]: one.tree }
+        : isHere && outcome === 'fail' && before.verify.passedOn[run] === one.tree ? Object.fromEntries(Object.entries(before.verify.passedOn).filter(([command]) => command !== run))
+          : before.verify.passedOn,
       covered: isPass && one.key !== null ? { ...covered, [run]: one.key } : covered,
       runs: { ...before.verify.runs, [run]: record },
     }
@@ -335,7 +411,7 @@ async function finish($: Engine, at: Place, cfg: Config, run: string, one: Live,
 
     return note({ ...before, ...reproduced, verify, background: Object.fromEntries(Object.entries(before.background).filter(([command]) => command !== run)) }, 'verify', told(run, record), now)
   })
-  await report($, at, cfg, run, record, after, snap.branch, one.isIdle, isRepeat)
+  await report($, at, cfg, run, record, after, snap.branch, one.isIdle, isRepeat, one.isPersons)
 }
 
 /**
@@ -347,7 +423,7 @@ async function finish($: Engine, at: Place, cfg: Config, run: string, one: Live,
  * enforce mode, below the limit, an idle agent is woken to fix it, and at
  * the limit the limit's message is added once instead.
  */
-async function report($: Engine, at: Place, cfg: Config, run: string, record: CheckRecord, loop: Loop, branch: string | null, isIdle: () => boolean, isRepeat = false): Promise<void> {
+async function report($: Engine, at: Place, cfg: Config, run: string, record: CheckRecord, loop: Loop, branch: string | null, isIdle: () => boolean, isRepeat = false, isPersons = false): Promise<void> {
   if (record.outcome === 'pass') {
     return
   }
@@ -365,8 +441,9 @@ async function report($: Engine, at: Place, cfg: Config, run: string, record: Ch
   const first = record.failures?.tests[0]
   $.ui.toast(`devloop: the background check \`${run}\` failed${isRepeat ? ' again' : ''} on this tree (${took})${first === undefined ? '' : `, first failing test (quoted): "${first.slice(0, 120).replace(/"/g, "'")}"`}.`)
   // While a spec is written its checks are expected to fail: recorded and shown, nothing counted (Review Focus 4).
-  // A repeat on the same tree (a person's re-run) is the same failure: no further round, and no turn woken for it.
-  if (loop.phase === 'spec' || isRepeat) {
+  // A person's run (Run checks) is theirs, not a round of the agent's: no round counted, and no turn woken for it.
+  // A repeat on the same tree is the same failure: no further round either.
+  if (loop.phase === 'spec' || isRepeat || isPersons) {
     return
   }
   const limit = await countFailedRound($, at.root, branch, { kind: 'fix', what: `${run} (background)`, files: [] })

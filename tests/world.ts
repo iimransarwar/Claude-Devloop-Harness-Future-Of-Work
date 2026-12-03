@@ -167,7 +167,7 @@ export type World = {
  * ends it with an exit code and what it printed; `isKilled` says the plugin
  * ended it first.
  */
-export type Spawn = { command: string; argv: string[]; cwd: string | undefined; finish: (exitCode: number, output?: string) => void; isKilled: boolean }
+export type Spawn = { command: string; argv: string[]; cwd: string | undefined; finish: (exitCode: number, output?: string) => void; write: (text: string) => void; isKilled: boolean }
 
 // The full review by default (fast critic off), so tests of reviewers, specialists and models see every seat; the fast critic has its own tests.
 export const CONFIG = { verify: ['npm test'], mode: 'enforce', fastReview: { maxFiles: 0, maxLines: 0, model: null }, reviewOnFinish: false }
@@ -478,10 +478,10 @@ export function world(on: On, config: object | null = CONFIG, options: { isClock
   on('process.spawn', async function* (_, e, next) {
     const argv = [...e.argv]
     let ended: { code: number; output: string } | null = null
-    let settle = (): void => undefined
-    const settled = new Promise<void>(resolve => {
-      settle = resolve
-    })
+    let isAborted = false
+    // Output the test writes while the child runs (`write`), yielded as it comes.
+    const pending: string[] = []
+    let wake = (): void => undefined
     const one: Spawn = {
       command: (argv[1] === '-lc' ? argv[2] : argv[4]) ?? '',
       argv,
@@ -489,13 +489,32 @@ export function world(on: On, config: object | null = CONFIG, options: { isClock
       isKilled: false,
       finish: (code, output = 'output of the command') => {
         ended ??= { code, output }
-        settle()
+        wake()
+      },
+      write: text => {
+        pending.push(text)
+        wake()
       },
     }
     w.spawns.push(one)
-    next.signal.addEventListener('abort', settle)
+    const abort = (): void => {
+      isAborted = true
+      wake()
+    }
+    next.signal.addEventListener('abort', abort)
     try {
-      await settled
+      for (;;) {
+        while (pending.length > 0 && !isAborted) {
+          yield { stream: 'stdout' as const, text: pending.shift() ?? '' }
+        }
+        if (ended !== null || isAborted) {
+          break
+        }
+        await new Promise<void>(resolve => {
+          wake = resolve
+        })
+      }
+      // A child that ended before the abort reached it reports how it ended, as before.
       const done = ended as { code: number; output: string } | null
       if (done === null) {
         return { value: { code: null, signal: 'SIGTERM' } }
@@ -504,7 +523,7 @@ export function world(on: On, config: object | null = CONFIG, options: { isClock
 
       return { value: { code: done.code, signal: null } }
     } finally {
-      next.signal.removeEventListener('abort', settle)
+      next.signal.removeEventListener('abort', abort)
       if (ended === null) {
         one.isKilled = true
       }

@@ -43,7 +43,7 @@ import type { Hits, Papercut, PapercutClose } from './ledger'
 import { syncRegressions } from './regress'
 import { auditLine, clip } from './records'
 import type { Actor, AuditEvent } from './records'
-import { abandonBackground, startBackground } from './background'
+import { abandonBackground, progressTick, startBackground } from './background'
 import { approvalsFor, approvers, featureCounts, gate, isShippable, reviewRefusal, tierFor } from './gate'
 import { backgroundNotice } from './testruns'
 import { digest, infraAdvice } from './output'
@@ -72,7 +72,7 @@ import { missingDeps } from './spec'
 import { finishesTask, isTaskStatePath, sessionCheckProblems, tasksEditRefusalOf, writesTaskState } from './tasks'
 import type { TasksFacts } from './tasks'
 import {
-  abandonStale, activityOf, addOpenQuestion, brief, bump, cacheOf, recordLesson, checkReviewDiff, currentBranch, envFor, factsOf, filesUnder, forget, git, heldMainRoot, heldPolicy, coverageNow, locate, look, loopOf, markError,
+  abandonStale, activityOf, addOpenQuestion, runningOf, brief, bump, cacheOf, recordLesson, checkReviewDiff, currentBranch, envFor, factsOf, filesUnder, forget, git, heldMainRoot, heldPolicy, coverageNow, locate, look, loopOf, markError,
   metrics, modeInForce, modeOf, note, outputPath, policyInForce, questionsOf, readFeatures, record, refresh, remoteOf, restore, runFeatures, save, saveCache, sectionOf,
   setActivity, setSection, settingsDraftOf, snapshot, snapshotInForce, setTab, stateDirOf, stateRootOf, tabOf, tasksFactsOf, updateSettingsDraft, verifyNow, withGlobs, withSnapshot, placesOf, judgeFeatureCheck,
 } from './state'
@@ -760,6 +760,8 @@ let activityTimer: { cancel: () => void } | undefined
  * while an agent runs, and once more to clear the row when the last ends.
  */
 async function activityTick($: Engine): Promise<void> {
+  // The Tests tab of a check running in the background: what it printed since the last write, and its times moving on.
+  await progressTick($).catch(() => undefined)
   const agents = await $.agent.list().catch(() => [])
   const tasks = agents.filter(one => one.status === 'running' || one.status === 'pending').map(one => one.description || one.type)
   const before = await activityOf($)
@@ -2467,7 +2469,7 @@ export const register: Register = on => {
     if (tab === 'tests') {
       const now = await $.clock.now().catch(() => 0)
       body = [
-        ...detail(testsDetail(loop, cfg, now)),
+        ...detail(testsDetail(loop, cfg, now, await runningOf($, root).catch(() => ({})))),
         <Box>
           <Button key="tests-verify" label="Run checks" onPress={act('verify')} />
         </Box>,

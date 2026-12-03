@@ -82,7 +82,7 @@ describe('B: a person re-runs a failed background check on the same code', () =>
     expect(await devloop($, 'verify', { kind: 'sdk' })).not.toContain('Running again in the background')
     expect(w.spawns.length).toBe(1)
     // A person's does.
-    expect(await devloop($, 'verify')).toContain(`Running again in the background (it failed or could not run on this code): ${SLOW}`)
+    expect(await devloop($, 'verify')).toContain(`Running again in the background (the Tests tab shows each as it runs): ${SLOW}`)
     expect(w.spawns.length).toBe(2)
     await finish(w, 1, 1, '(fail) flaky timing test')
     expect(loopIn(w).limit.failed).toBe(1)
@@ -92,20 +92,22 @@ describe('B: a person re-runs a failed background check on the same code', () =>
     expect(await devloop($, 'verify')).toContain('Running again in the background')
     await finish(w, 2, 0, 'all passed')
     expect(loopIn(w).verify.passedOn[SLOW]).toBe(loopIn(w).tree)
-    // A passed check is never run again on the same code.
-    expect(await devloop($, 'verify')).not.toContain('Running again in the background')
-    expect(w.spawns.length).toBe(3)
+    // A person's run is every check again, a passed one included (0.17.0: one click runs the tests).
+    expect(await devloop($, 'verify')).toContain('Running again in the background')
+    expect(w.spawns.length).toBe(4)
   })
 })
 
-describe('B: a re-run starts only what failed or could not run', () => {
-  test('of two background checks, the one with no result on the code is not started by a person\'s re-run', async ($, on) => {
+describe('B: a person\'s run leaves a check still running to finish', () => {
+  test('of two background checks, the one still running is left to finish; the one that ended starts again', async ($, on) => {
     const two = { ...BG, verify: ['npm test', { run: SLOW, background: true }, { run: 'bash tests/e2e.sh', background: true }] }
     const w = world(on, two); await start($); await stopOn($, w)
     expect(w.spawns.map(one => one.command)).toEqual([SLOW, 'bash tests/e2e.sh'])
     await finish(w, 0, 1, '(fail) one')
-    // The second has no result yet and is still running: a re-run starts the first alone.
-    expect(await devloop($, 'verify')).toContain(`Running again in the background (it failed or could not run on this code): ${SLOW}`)
+    // The second has no result yet and is still running: a re-run starts the first alone, and says the second runs on.
+    const said = await devloop($, 'verify')
+    expect(said).toContain(`Running again in the background (the Tests tab shows each as it runs): ${SLOW}`)
+    expect(said).toContain('Already running in the background on this code, left to finish: bash tests/e2e.sh')
     expect(w.spawns.map(one => one.command)).toEqual([SLOW, 'bash tests/e2e.sh', SLOW])
   })
 })

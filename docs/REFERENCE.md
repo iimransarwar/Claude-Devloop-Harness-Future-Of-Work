@@ -327,14 +327,34 @@ Each verify check has a profile:
   not passed on the tree as it stands, and no other.
 - `background: true` checks are in neither profile: `/devloop verify` does
   not wait for them. They start after a stop, once per tree. A background
-  check that failed or could not run does not run again by itself on the
-  same tree; typed by a person, `/devloop verify` (or Run checks in the
-  Dev loop pane's Tests tab) starts it again in the background. The agent's
-  `/devloop verify` does not, and the agent's own runs of a test never clear
-  the row: only a devloop run does. A repeat failure on the same tree counts
-  no further failed round and wakes no turn. A check that is flaky gets
+  check does not run again by itself on the same tree. Typed by a person,
+  `/devloop verify` (or Run checks in the Dev loop pane's Tests tab) runs
+  every check again: each foreground check, even one that passed on this
+  tree, then, once they pass (as at a stop), every background check in the
+  background, whatever its last result on this tree. A background check this
+  session is running on the tree is left to finish unless the person, asked
+  first, says to start it again. A check that passed on the tree and fails on
+  such a run is failing there. A person's run wakes no turn, and its failure
+  counts no failed round toward the loop limit. The agent's
+  `/devloop verify` runs only what has no pass on the tree and starts no
+  background check, and the agent's own runs of a test never clear the row:
+  only a devloop run does. A repeat failure on the same tree counts no
+  further failed round and wakes no turn. A check that is flaky gets
   `"retries"` in devloop.json; devloop never retries a background check by
   itself.
+- The Tests tab shows a check while it runs. A background check shows what
+  it has printed so far, written as it prints and on the activity timer's
+  tick about once a second, so a check that went quiet still shows its last
+  lines and its times move on: how many tests its output marked passed
+  (`(pass)`, `ok`, `✓`, go's `--- PASS:`, Gradle's and pytest's `PASSED`)
+  and how many failing tests it named, each once (`(fail)`, `not ok`, `FAIL`,
+  `✗`, go's `--- FAIL:`, Gradle's and pytest's `FAILED`; a summary line such
+  as `FAIL: 0` or go's package line is no test), the first three failing
+  tests, its last five lines, and when it last printed. All of it is quoted,
+  cleaned and cut, and none of it goes to the agent. A check this session is
+  not running (its session or the plugin ended first) says so. A foreground
+  check shows since when it has been running, never past its time limit;
+  its output is read when it ends.
 - A failed check names its failing tests, quoted: from its own output
   (Gradle, Maven, pytest, go, Jest, Vitest, bun and TAP lines), or, when it
   printed none (`gradlew -q`), from the JUnit XML reports written since it
@@ -811,8 +831,8 @@ start opens it by itself only where it docks as a sidebar (`openPanelAtStart`).
 | `/devloop init` | Set this repository up for the loop: the same guided setup as `/devloop` in a repository not set up. A person's call; writes nothing where a policy already governs the session. |
 | `/devloop spec <name>` | Start or reopen a spec; only the spec and its tests change until it is approved. |
 | `/devloop approve` | Approve the spec as written and unlock the build. A person's call. |
-| `/devloop verify` | Run the fast and full verify checks now. Typed by a person, it also starts again, in the background, each background check that failed or could not run on this code. |
-| `/devloop review` | Start an independent review round. |
+| `/devloop verify` | Run the fast and full verify checks now. Typed by a person (or Run checks in the Tests tab), every check runs again: the foreground ones, then, once they pass, the background ones; a background check already running on this code is left to finish unless the person says to start it again. |
+| `/devloop review` | Start an independent review round. Typed by a person (or Review in the Review tab) once the change's rounds are spent or the review stalled, it asks, and on yes starts a fresh review: round 1 of a new cycle, which re-checks the open findings it carries; the change record counts the earlier rounds too. The agent's is refused. |
 | `/devloop gate` | Prove the gate now and answer with an exit code: 0 green, 1 not. |
 | `/devloop findings` | Review findings: open, the deferred backlog, resolved; for a person also the notes and this change's deferred findings, with their text (what the agent is not shown). |
 | `/devloop findings resolve <id> <note>` | Settle a finding that awaits a person's decision. A person's call. |
