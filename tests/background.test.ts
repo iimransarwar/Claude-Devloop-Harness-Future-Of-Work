@@ -60,8 +60,8 @@ describe('background checks in the policy', () => {
   })
   test('with only background checks applying, the context line says they start at the next stop', () => {
     const cfg: Config = { ...DEFAULTS, verify: [fast('unit', ['src/**']), bg('slow')] }
-    expect(checksForChange(cfg, ['docs/a.md'])).toBe('Checks for what you changed: `slow` (runs in the background). It starts at your next stop.')
-    expect(checksForChange({ ...cfg, verify: [bg('a'), bg('b')] }, ['docs/a.md'])).toBe('Checks for what you changed: `a` (runs in the background), `b` (runs in the background). They start at your next stop.')
+    expect(checksForChange(cfg, ['docs/a.md'])).toBe('Checks for what you changed: `slow` (runs in the background). It starts at your next stop, unless it already ran on this code.')
+    expect(checksForChange({ ...cfg, verify: [bg('a'), bg('b')] }, ['docs/a.md'])).toBe('Checks for what you changed: `a` (runs in the background), `b` (runs in the background). They start at your next stop, unless they already ran on this code.')
   })
   test('doctor shows a background check as such', () => {
     expect(describeStep(bg('bash tests/run-all.sh'))).toBe('bash tests/run-all.sh [background]')
@@ -83,7 +83,7 @@ describe('the verification row', () => {
     expect(gate(running, cfg)[0]?.note).toBe('tests still running: slow')
   })
   test('names a background failure on this tree, never one from an older tree', () => {
-    expect(gate({ ...base, verify: { ...base.verify, runs: { slow: FAILED } } }, cfg)[0]?.note).toBe('failing: slow (in the background)')
+    expect(gate({ ...base, verify: { ...base.verify, runs: { slow: FAILED } } }, cfg)[0]?.note).toBe('failing: slow (in the background). Only a devloop run clears it: a code change runs it again, or a person re-runs it on this code with /devloop verify')
     expect(gate({ ...base, verify: { ...base.verify, runs: { slow: { ...FAILED, isOlderTree: true } } } }, cfg)[0]?.note).toMatch(/background checks still to run: slow/)
   })
   test('a background check that could not run on this tree says to fix the command, not that it starts at the next stop', () => {
@@ -149,7 +149,7 @@ describe('background runs', () => {
     const w = world(on, BG); await start($); await stopOn($, w)
     w.sessionId = 's2'; await start($)
     expect(loopIn(w).background).toEqual({})
-    expect(loopIn(w).events.some(one => one.text === `background: ${SLOW} did not finish (the session or plugin ended); it starts again at the next stop`)).toBe(true)
+    expect(loopIn(w).events.some(one => one.text === `background: ${SLOW} did not finish (the session or plugin ended); it starts again at the next stop, unless it had already failed on this code (then a person re-runs it with /devloop verify)`)).toBe(true)
     await stop($)
     expect(w.spawns.length).toBe(2)
   })
@@ -206,7 +206,7 @@ describe('what the agent and the person are told', () => {
   test('a failure on this tree: a toast, a failed round toward the loop limit, an idle agent woken, never a block', async ($, on) => {
     const w = world(on, BG); await start($); await stopOn($, w); await fail(w)
     expect(w.toasts.at(-1)).toBe(`devloop: the background check \`${SLOW}\` failed on this tree (41m).`)
-    expect(w.submitted.at(-1)).toMatch(/^The background check `bash tests\/run-all\.sh` failed on this tree \(it ran 41m\)\.\nFAIL tests\/a\.test\.ts\nexpected 1 to be 2\nThe whole output is in .+\.log\.\nFix the failure and stop;/)
+    expect(w.submitted.at(-1)).toMatch(/^The background check `bash tests\/run-all\.sh` failed on this tree \(it ran 41m\)\.\nFAIL tests\/a\.test\.ts\nexpected 1 to be 2\nThe whole output is in .+\.log\.\nFix the failure and stop: the check runs again in the background after a stop that changed the code\. On the same code it does not run again by itself/)
     expect([loopIn(w).limit.failed, loopIn(w).verify.rounds]).toEqual([1, 0])
     expect((await stop($)).block).toBeUndefined()
     await prompt($)
@@ -269,7 +269,7 @@ describe('what the agent and the person are told', () => {
     expect(w.spawns[0]?.isKilled).toBe(true)
     await whenSettled()
     expect([loopIn(w).background, loopIn(w).verify.runs[SLOW]]).toEqual([{}, undefined])
-    expect(loopIn(w).events.some(one => one.text === `background: ${SLOW} did not finish (the session or plugin ended); it starts again at the next stop`)).toBe(true)
+    expect(loopIn(w).events.some(one => one.text === `background: ${SLOW} did not finish (the session or plugin ended); it starts again at the next stop, unless it had already failed on this code (then a person re-runs it with /devloop verify)`)).toBe(true)
     await stop($)
     expect(w.spawns.length).toBe(2)
   })
@@ -282,7 +282,7 @@ describe('what each check last did on the tree', () => {
     const states = testStates({ ...base, background: { slow: { tree: 't1', startedAt: 5 } } }, cfg)
     expect(states.map(one => [one.run, one.isBackground, one.state, one.durationMs, one.startedAt])).toEqual([['unit', false, 'pass', 2000, null], ['e2e', false, 'not run', null, null], ['slow', true, 'running', null, 5]])
     const failing = testStates({ ...base, verify: { ...base.verify, runs: { ...base.verify.runs, slow: { ...FAILED, saved: '/s.log' } } } }, cfg)[2]
-    expect(failing).toEqual({ run: 'slow', isBackground: true, state: 'fail', durationMs: 1, startedAt: null, lines: 'x', saved: '/s.log' })
+    expect(failing).toEqual({ run: 'slow', isBackground: true, state: 'fail', durationMs: 1, startedAt: null, lines: 'x', saved: '/s.log', failures: null })
     expect(testStates({ ...base, verify: { ...base.verify, runs: { slow: { ...FAILED, outcome: 'not-found' } } } }, cfg)[2]?.state).toBe('could not run')
     expect(testStates({ ...base, verify: { ...base.verify, runs: { slow: { ...FAILED, isOlderTree: true } } } }, cfg)[2]?.state).toBe('not run')
   })
@@ -290,7 +290,7 @@ describe('what each check last did on the tree', () => {
     expect(backgroundNotice(base, cfg, 0)).toBeNull()
     expect(backgroundNotice({ ...base, background: { slow: { tree: 't1', startedAt: 0 } } }, cfg, 14 * 60_000)).toBe('`slow` is running in the background on this tree (started 14m ago); nothing waits on it but shipping.')
     expect(backgroundNotice({ ...base, verify: { ...base.verify, runs: { slow: { ...FAILED, outcome: 'not-found' } } } }, cfg, 0)).toBe(infraAdvice('slow', 'not-found', cfg.verifyTimeoutSec))
-    expect(backgroundNotice({ ...base, verify: { ...base.verify, runs: { slow: FAILED } } }, cfg, 0)).toBe('`slow` failed in the background on this tree (<1m):\nx')
+    expect(backgroundNotice({ ...base, verify: { ...base.verify, runs: { slow: FAILED } } }, cfg, 0)).toBe('`slow` failed in the background on this tree (<1m):\nx\nIt does not run again by itself on this code: a change runs it again, or the person re-runs it (/devloop verify, or Run checks in the Tests tab).')
   })
   test('an older-tree failure while the next run goes says the run is going, not that it starts at the next stop', () => {
     const older = { ...FAILED, isOlderTree: true, lines: 'boom' }

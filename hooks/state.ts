@@ -31,6 +31,7 @@ import { carryKey, coverageOf, featureCounts, tierFor } from './gate'
 import type { CarryFact, Coverage, GateFacts } from './gate'
 import { coveredKey, isCoveredPass, orderSteps } from './limits'
 import { classify, digest, distill, fingerprint } from './output'
+import { failedTestsIn, failedTestsInReports, failuresText, splitReports, stampOf, TEST_REPORTS } from './failures'
 import type { Outcome } from './output'
 import { GLOB_ROUNDS, globsAnswered, globsWanted, isCredentialName, isFlakeSuspect, judgeCheck, lintChecks, matchesAny, patternsOf, physicalPath, repoSlug, stepsFor, whereOf, writtenPaths } from './rules'
 import type { Placed, Refusal, Where } from './rules'
@@ -953,6 +954,8 @@ export type Ran = {
   output: string
   /** The end of everything it printed, for the fingerprint. */
   raw: string
+  /** The failing tests its whole output names (failedTestsIn); empty unless it failed. */
+  failures: string[]
 }
 
 
@@ -983,16 +986,38 @@ export async function credentialNames($: Engine): Promise<string[]> {
 export async function run($: Engine, command: string, cwd: string, timeoutSec: number, scrub: CheckEnv | null = null): Promise<Ran> {
   try {
     const ran = await $.process.run(checkArgv(command, scrub), { cwd, timeoutMs: timeoutSec * 1000 })
-    const raw = `${ran.stdout}\n${ran.stderr}`.slice(-100_000)
+    // The failing tests are read from the whole output, before it is cut: a long run prints them far from its end.
+    const full = `${ran.stdout}\n${ran.stderr}`
+    const raw = full.slice(-100_000)
 
     const outcome = classify(ran.exitCode, raw)
 
-    return { isPassing: outcome === 'pass', code: ran.exitCode, outcome, output: distill(raw), raw }
+    return { isPassing: outcome === 'pass', code: ran.exitCode, outcome, output: distill(raw), raw, failures: outcome === 'fail' ? failedTestsIn(full) : [] }
   } catch {
     const said = `No result within ${timeoutSec}s (or the command could not start).`
 
-    return { isPassing: false, code: -1, outcome: 'timeout', output: said, raw: said }
+    return { isPassing: false, code: -1, outcome: 'timeout', output: said, raw: said, failures: [] }
   }
+}
+
+/**
+ * The failing tests a failed run names: from its own output when it printed
+ * them, else from the JUnit XML reports written since it started (a quiet
+ * runner prints only a count), and only when no other check was running
+ * beside it (`isAlone`). Null when neither names one.
+ */
+export async function failuresOf($: Engine, at: Place, fromOutput: readonly string[], startedAt: number, isAlone = true): Promise<CheckRecord['failures'] | null> {
+  if (fromOutput.length > 0) {
+    return { from: 'output', tests: [...fromOutput] }
+  }
+  // Another check running beside this one may have written the reports: none is read then.
+  if (!isAlone) {
+    return null
+  }
+  const ran = await git($, at, TEST_REPORTS, [stampOf(startedAt)], 30_000).catch(() => null)
+  const tests = ran === null || ran.code !== 0 ? [] : failedTestsInReports(splitReports(ran.out))
+
+  return tests.length === 0 ? null : { from: 'report', tests }
 }
 
 /** Keeps a check's whole output where the builder can read it (and not write it); the path, or null. */
@@ -1080,12 +1105,15 @@ async function verify($: Engine, at: Place, cfg: Config, loop: Loop, profile: Pr
     // How long the check took, its rerun included: the summary names it (rule 6).
     const ended = await $.clock.now()
     const saved = await keepOutput($, at, step.run, ran.raw)
-    runs[step.run] = { tree, outcome: ran.outcome, at: ended, durationMs: Math.max(0, ended - began), lines: ran.isPassing ? '' : ran.output.split('\n').slice(0, 10).join('\n'), isOlderTree: false, saved }
+    // A background check running beside this one may write reports too: they are read only when none is.
+    const failures = ran.outcome === 'fail' ? await failuresOf($, at, ran.failures, began, Object.keys((await loopOf($)).background).length === 0).catch(() => null) : null
+    runs[step.run] = { tree, outcome: ran.outcome, at: ended, durationMs: Math.max(0, ended - began), lines: ran.isPassing ? '' : ran.output.split('\n').slice(0, 10).join('\n'), isOlderTree: false, saved, ...(failures === null ? {} : { failures }) }
     if (!ran.isPassing) {
+      const named = failuresText(failures)
       return {
         isPassing: false,
         failed: step.run,
-        output: `$ ${step.run}  (exit ${ran.code})\n${ran.output}`,
+        output: `$ ${step.run}  (exit ${ran.code})\n${named === '' ? '' : `${named}\n`}${ran.output}`,
         fingerprint: fingerprint(step.run, ran.raw),
         flaky,
         passed,

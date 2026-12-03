@@ -5,6 +5,7 @@ import type { Config } from './config'
 import { featureCounts, tierFor } from './gate'
 import type { Check } from './gate'
 import { backgroundFor } from './rules'
+import { failuresText } from './failures'
 import { ago, recordOn, runningOn, testStates } from './testruns'
 import type { TestState } from './testruns'
 import { MODES, depthOf, hasMode, isDepth, modesOf, workLabel, workOf } from './modes'
@@ -44,12 +45,24 @@ export function barParts(loop: Loop, cfg: Config, checks: readonly Check[], now?
   const running = background.flatMap(run => runningOn(loop, run) ?? [])
   const outcomes = background.map(run => recordOn(loop, run)?.outcome)
   const since = now === undefined || running.length === 0 ? null : ago(now - Math.min(...running.map(one => one.startedAt)))
+  // A failure says how many checks failed and what became of the others, never "tests failing" for one test of thousands.
+  const failingText = (): string => {
+    const states = testStates(loop, cfg)
+    const count = (state: TestState['state']): number => states.filter(one => one.state === state).length
+    const failing = count('fail')
+    if (failing === 0) {
+      return '✗ failing'
+    }
+    const rest = [count('pass') > 0 ? `${count('pass')} passed` : '', count('running') > 0 ? `${count('running')} running` : '', count('not run') + count('could not run') > 0 ? `${count('not run') + count('could not run')} not run` : ''].filter(one => one !== '')
+
+    return `✗ ${failing} check${failing === 1 ? '' : 's'} failing${rest.length === 0 ? '' : `, ${rest.join(', ')}`}`
+  }
   const tests: BarParts['tests'] = cfg.verify.length === 0 ? { text: 'not set', color: 'subtle' }
     : isMoved ? { text: `not run since the last change${now === undefined || loop.verify.at <= 0 ? '' : ` (passed ${ago(now - loop.verify.at)} ago)`}`, color: 'warning' }
-    : status === 'fail' ? { text: '✗ failing', color: 'error' }
+    : status === 'fail' ? { text: failingText(), color: 'error' }
       : status === 'error' ? { text: '! error', color: 'error' }
         : running.length > 0 ? { text: since === null ? 'running…' : `running ${since}…`, color: 'warning' }
-          : outcomes.includes('fail') ? { text: '✗ failing', color: 'error' }
+          : outcomes.includes('fail') ? { text: failingText(), color: 'error' }
             : outcomes.some(one => one !== undefined && one !== 'pass') ? { text: '! could not run', color: 'error' }
               : status === 'pass' ? { text: '✓ passed', color: 'success' }
                 : { text: 'not run', color: 'subtle' }
@@ -158,8 +171,13 @@ export function testsDetail(loop: Loop, cfg: Config, now: number): DetailLine[] 
     const log = one.saved ?? last?.saved ?? null
     const earlier = one.state === 'not run' && last !== undefined ? `    Last run, on an earlier tree: ${last.outcome}` : null
 
+    const named = failuresText(one.failures, '    ')
+    const again = one.isBackground && (one.state === 'fail' || one.state === 'could not run') ? [{ text: '    It does not run again by itself on this code: Run checks below (or /devloop verify) runs it again.', color: 'subtle' as const }] : []
+
     return [
       { text: `${GLYPHS[one.state]} ${one.run}${one.isBackground ? ' (background)' : ''}: ${one.state}${when}`, color: MARKS[one.state] },
+      ...(named === '' ? [] : named.split('\n').map(line => ({ text: line, color: 'error' as const }))),
+      ...again,
       ...one.lines.split('\n').filter(line => line.trim() !== '').slice(0, 6).map(line => ({ text: `    ${line}`, color: 'subtle' as const })),
       ...(earlier === null ? [] : [{ text: earlier, color: 'subtle' as const }]),
       ...(log === null ? [] : [{ text: `    Log: ${log}` }]),

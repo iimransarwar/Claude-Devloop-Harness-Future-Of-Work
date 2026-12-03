@@ -198,6 +198,13 @@ export type CheckRecord = {
   lines: string
   isOlderTree: boolean
   saved: string | null
+  /**
+   * The failing tests a failed run named (0.16.0): read from its own output,
+   * or, when it printed none, from the JUnit XML reports written since it
+   * started. Text the checked code wrote, cleaned and cut: shown as quoted,
+   * never part of the outcome or the fingerprint.
+   */
+  failures?: { from: 'output' | 'report'; tests: string[] }
 }
 
 /** A background check's run going now: the tree it started on, and when. */

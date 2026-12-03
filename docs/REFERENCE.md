@@ -325,6 +325,24 @@ Each verify check has a profile:
   branch) and on `/devloop verify`. A pass is recorded per check with the tree
   it ran on: shipping runs every check of the base branch's policy that has
   not passed on the tree as it stands, and no other.
+- `background: true` checks are in neither profile: `/devloop verify` does
+  not wait for them. They start after a stop, once per tree. A background
+  check that failed or could not run does not run again by itself on the
+  same tree; typed by a person, `/devloop verify` (or Run checks in the
+  Dev loop pane's Tests tab) starts it again in the background. The agent's
+  `/devloop verify` does not, and the agent's own runs of a test never clear
+  the row: only a devloop run does. A repeat failure on the same tree counts
+  no further failed round and wakes no turn. A check that is flaky gets
+  `"retries"` in devloop.json; devloop never retries a background check by
+  itself.
+- A failed check names its failing tests, quoted: from its own output
+  (Gradle, Maven, pytest, go, Jest, Vitest, bun and TAP lines), or, when it
+  printed none (`gradlew -q`), from the JUnit XML reports written since it
+  started (`TEST-*.xml`, `*junit*.xml`; regular files inside the repository,
+  dependency and tool folders left out, 2 MB in all, no entity expanded),
+  and only when no other check was running beside it, since a report file
+  does not say which run wrote it. At most three, cleaned and cut to 200
+  characters, quoted; they never change the outcome or the fingerprint.
 
 A check with `when` runs only if a changed file matches one of its globs.
 With `testing.scope: "targeted"` (the default) such a check keeps its pass
@@ -793,7 +811,7 @@ start opens it by itself only where it docks as a sidebar (`openPanelAtStart`).
 | `/devloop init` | Set this repository up for the loop: the same guided setup as `/devloop` in a repository not set up. A person's call; writes nothing where a policy already governs the session. |
 | `/devloop spec <name>` | Start or reopen a spec; only the spec and its tests change until it is approved. |
 | `/devloop approve` | Approve the spec as written and unlock the build. A person's call. |
-| `/devloop verify` | Run the fast and full verify checks now. |
+| `/devloop verify` | Run the fast and full verify checks now. Typed by a person, it also starts again, in the background, each background check that failed or could not run on this code. |
 | `/devloop review` | Start an independent review round. |
 | `/devloop gate` | Prove the gate now and answer with an exit code: 0 green, 1 not. |
 | `/devloop findings` | Review findings: open, the deferred backlog, resolved; for a person also the notes and this change's deferred findings, with their text (what the agent is not shown). |

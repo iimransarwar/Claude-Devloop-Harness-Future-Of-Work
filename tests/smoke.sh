@@ -42,6 +42,7 @@ extract CARRY_DIFF "$work/carry-diff.sh" 'diff --raw --no-renames'
 extract MAIN_ROOT "$work/main-root.sh" 'git-common-dir'
 extract PLAN_COMMITS "$work/plan-commits.sh" 'no-merges'
 extract CHECK_BASE "$work/check-base.sh" 'is-ancestor'
+extract TEST_REPORTS "$work/test-reports.sh" 'devloop-report' hooks/failures.ts
 
 failures=0
 pass() { echo "ok   $1"; }
@@ -1001,6 +1002,22 @@ expect "37c: CHECK_BASE names a commit HEAD holds in full" "$(bash -c "$(cat "$w
 git switch -q main && echo d >d && git add d && git commit -qm 'main only' && other=$(git rev-parse HEAD) && git switch -q topic
 expect "37d: CHECK_BASE refuses a commit HEAD does not descend from" "$(bash -c "$(cat "$work/check-base.sh")" devloop "$other")" 'no'
 expect "37e: CHECK_BASE refuses a name that is not a commit" "$(bash -c "$(cat "$work/check-base.sh")" devloop 'not-a-ref')" 'no'
+cd "$here"
+
+# 38. TEST_REPORTS: the JUnit reports written since a check started, as the stamp says; older ones, links and node_modules left out.
+reports=$work/reports-repo
+mkdir -p "$reports/app/build/test-results/t" "$reports/node_modules/x" && cd "$reports"
+echo '<testsuite><testcase name="old" classname="C"><failure message="old"/></testcase></testsuite>' >app/build/test-results/t/TEST-old.xml
+touch -t 202001010000.00 app/build/test-results/t/TEST-old.xml
+start=$(TZ=UTC0 date +%Y%m%d%H%M.%S)
+sleep 1
+echo '<testsuite><testcase name="new" classname="C"><failure message="new"/></testcase></testsuite>' >app/build/test-results/t/TEST-new.xml
+echo '<testsuite/>' >node_modules/x/TEST-dep.xml
+ln -s "$reports/app/build/test-results/t/TEST-new.xml" app/build/test-results/t/TEST-link.xml
+said=$(bash -c "$(cat "$work/test-reports.sh")" devloop "$start")
+expect "38a: TEST_REPORTS prints the report written since the stamp" "$(printf '%s\n' "$said" | grep -c '^@@devloop-report ./app/build/test-results/t/TEST-new.xml$')" '1'
+expect "38b: ... and not one older than it, one under node_modules, or a link" "$(printf '%s\n' "$said" | grep -cE 'TEST-old|TEST-dep|TEST-link')" '0'
+expect "38c: a stamp touch cannot read prints nothing" "$(bash -c "$(cat "$work/test-reports.sh")" devloop 'not-a-stamp' | wc -c | tr -d ' ')" '0'
 cd "$here"
 
 # 36. cache-guard (DESIGN 4.14): the vendored files are the upstream commit's,

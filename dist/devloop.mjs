@@ -4853,7 +4853,8 @@ function verificationRow(loop, cfg, tier, facts) {
   }
   const failing = waiting.filter((run) => recordOn(loop, run)?.outcome === "fail");
   if (failing.length > 0) {
-    return { label, isMet: false, note: `failing: ${list(failing)} (in the background)` };
+    const first = failing.map((run) => recordOn(loop, run)?.failures?.tests[0]).find((one) => one !== undefined);
+    return { label, isMet: false, note: `failing: ${list(failing)} (in the background)${first === undefined ? "" : `; first failing test (quoted): "${first.slice(0, 120).replace(/"/g, "'")}"`}. Only a devloop run clears it: a code change runs it again, or a person re-runs it on this code with /devloop verify` };
   }
   const couldNot = waiting.flatMap((run) => {
     const outcome = recordOn(loop, run)?.outcome;
@@ -5364,7 +5365,7 @@ function pushSends(committable, sent, seen = { hidden: [], differs: [], differCo
 }
 
 // hooks/records.ts
-var HARNESS_VERSION = "0.15.0";
+var HARNESS_VERSION = "0.16.0";
 var str = (maxLength = 300) => ({ type: "string", maxLength });
 var text = (maxLength = 300) => ({ type: "string", maxLength });
 var nullableText = (maxLength = 300) => ({ type: ["string", "null"], maxLength });

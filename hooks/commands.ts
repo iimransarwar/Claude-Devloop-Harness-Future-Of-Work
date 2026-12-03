@@ -26,6 +26,7 @@ import {
 } from './learning'
 import { hooksCommand, noteEvidence, sandboxCommand, sandboxLines } from './portability'
 import { prove } from './ship'
+import { rerunBackground } from './background'
 import { claimLines, readyFor } from './claims'
 import { claimsOf, clearSpecClaims, endWatches, followupsFor, ghStatus, releaseClaim, seatOfPlace } from './coord'
 import { followupLines } from './followup'
@@ -56,7 +57,8 @@ export const HELP = `/devloop                 where the change stands and what t
 /devloop settings        change devloop's settings in a popup (a person's)
 /devloop spec <name>     start (or reopen) a spec; only the spec and its tests change until approved
 /devloop approve         approve the spec as written and unlock the build (a person's call)
-/devloop verify          run the fast and full verify checks now
+/devloop verify          run the fast and full verify checks now; typed by a person, it also starts again,
+                         in the background, each background check that failed or could not run on this code
 /devloop review          start an independent review round
 /devloop continue [n]    allow n more failed rounds on this branch past the loop limit (a person's call)
 /devloop gate            prove the gate now and answer with an exit code (0 green, 1 not), for CI
@@ -1245,11 +1247,15 @@ export async function command($: Engine, e: CommandRunInput, turnId: string | nu
       }
       const { ran, isRepeat } = await verifyNow($, at, cfg, 'full')
       const flaky = ran.flaky.length > 0 ? `\nPassed on a rerun, recorded as flaky: ${ran.flaky.join(' ; ')}` : ''
+      // A person's re-run also starts again, in the background, each background check that failed or could not run on this tree.
+      // Never the agent's: on unchanged code only a person re-rolls a failure (Fable review of 0.16.0, item B).
+      const again = isFromPerson(e) ? await rerunBackground($, at, cfg, (await loopOf($)).tree).catch(() => []) : []
+      const background = again.length > 0 ? `\nRunning again in the background (it failed or could not run on this code): ${again.join(' ; ')}` : ''
 
       return {
         text: ran.isPassing
-          ? `Verification passed: ${ran.passed.length > 0 ? ran.passed.join(' ; ') : 'no check applies to this change'}${flaky}`
-          : `Verification failed${isRepeat ? ' (the same failure as the last run)' : ''}.\n${ran.output}${flaky}`,
+          ? `Verification passed: ${ran.passed.length > 0 ? ran.passed.join(' ; ') : 'no check applies to this change'}${flaky}${background}`
+          : `Verification failed${isRepeat ? ' (the same failure as the last run)' : ''}.\n${ran.output}${flaky}${background}`,
       }
     }
     case 'review': {
