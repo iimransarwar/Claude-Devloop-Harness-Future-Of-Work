@@ -183,6 +183,27 @@ export type Approval = {
  */
 export type Outcome = 'pass' | 'fail' | 'not-found' | 'timeout' | 'killed' | 'no-tests'
 
+/** What a running check has printed so far (hooks/progress.ts), for the Tests tab. */
+export type CheckProgress = {
+  /** Lines it has finished. */
+  lines: number
+  /** Tests its runner marked passed, and failing tests it named (each once). */
+  passed: number
+  failed: number
+  /** The first failing tests its output named, each counted once, cleaned and cut. */
+  failing: string[]
+  /** Its last few non-empty lines, cleaned and cut; the unfinished one last. */
+  tail: string[]
+}
+
+/** A check running now, as the Tests tab shows it: a background one's progress, or a foreground one's start alone. */
+export type RunningCheck = CheckProgress & {
+  /** When the run started: a background run's matches its `loop.background` entry. */
+  startedAt: number
+  /** When it last printed; absent for a foreground check, whose output is read when it ends. */
+  at?: number
+}
+
 /**
  * One verify check's latest run, as the loop keeps it (a different thing from
  * the command line's `CheckRun`): the tree it ran on, how it ended, when and
@@ -369,6 +390,8 @@ export type Loop = {
      * at round 1.
      */
     cycle: ReviewCycle
+    /** Rounds of earlier cycles a person ended by starting a fresh review (their rounds spent, or stalled): the change record counts them. Absent: none. */
+    restartedRounds?: number
   }
   /** Every finding of this change's review rounds, with its status. */
   findings: Finding[]
@@ -474,7 +497,7 @@ export type Activity = { frame: number; tasks: readonly string[] }
 
 declare module 'claude-code' {
   interface PluginState {
-    devloop: { loop: Shaped<Loop>; mode: Mode; tab: PaneTab; section: Shaped<SectionDecision>; settings: Shaped<SettingsDraft | null>; activity: Activity }
+    devloop: { loop: Shaped<Loop>; mode: Mode; tab: PaneTab; section: Shaped<SectionDecision>; settings: Shaped<SettingsDraft | null>; activity: Activity; progress: Record<string, RunningCheck> }
   }
   // The plugin's own tools, so `e.tool === <name>` narrows to their input.
   interface McpToolInputs {

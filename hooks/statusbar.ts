@@ -8,6 +8,8 @@ import { backgroundFor } from './rules'
 import { failuresText } from './failures'
 import { ago, recordOn, runningOn, testStates } from './testruns'
 import type { TestState } from './testruns'
+import { progressText } from './progress'
+import type { Running, RunningCheck } from './state'
 import { MODES, depthOf, hasMode, isDepth, modesOf, workLabel, workOf } from './modes'
 
 type Color = 'success' | 'error' | 'warning' | 'subtle'
@@ -151,12 +153,57 @@ export type DetailLine = { text: string; color?: Color }
 const MARKS: Record<TestState['state'], DetailLine['color'] & string> = { pass: 'success', fail: 'error', 'could not run': 'error', running: 'warning', 'not run': 'subtle' }
 const GLYPHS: Record<TestState['state'], string> = { pass: '✓', fail: '✗', 'could not run': '!', running: '…', 'not run': '·' }
 
+/** A clock time, local, as HH:MM:SS: a foreground check's start, which no redraw ages while it runs. */
+function clockOf(at: number): string {
+  const d = new Date(at)
+  const two = (n: number): string => String(n).padStart(2, '0')
+
+  return `${two(d.getHours())}:${two(d.getMinutes())}:${two(d.getSeconds())}`
+}
+
+/** A short time while a check runs, to the second: 12s, 3m 05s, 1h 04m. */
+export function since(ms: number): string {
+  const seconds = Math.floor(Math.max(0, ms) / 1000)
+  const two = (n: number): string => String(n).padStart(2, '0')
+
+  return seconds < 60 ? `${seconds}s` : seconds < 3600 ? `${Math.floor(seconds / 60)}m ${two(seconds % 60)}s` : `${Math.floor(seconds / 3600)}h ${two(Math.floor(seconds / 60) % 60)}m`
+}
+
+/**
+ * A running background check's lines under its row: what it has printed so
+ * far. With no progress from this session, its child is not one this
+ * session runs (its session or the plugin ended first): Run checks starts it.
+ */
+function runningLines(progress: RunningCheck | undefined, now: number): DetailLine[] {
+  if (progress === undefined) {
+    return [{ text: '    Not running in this session (the session or plugin that started it ended first): Run checks below starts it again.', color: 'warning' }]
+  }
+  if (progress.lines === 0 && progress.tail.length === 0) {
+    return [{ text: '    Running, nothing printed yet: a quiet runner prints only when it ends. Run checks below can stop it and start it again.', color: 'subtle' }]
+  }
+  const last = progress.at === undefined ? '' : ` · last printed ${since(now - progress.at)} ago`
+
+  return progressText(progress).map((line, i) => ({ text: i === 0 ? `${line.text}${last}` : line.text, color: line.isFailing === true ? 'error' as const : line.isQuoted === true ? 'subtle' as const : undefined }))
+}
+
+/**
+ * Whether a foreground check's marker stands for a run going now: never
+ * past its time limit (a run cannot outlive it; a marker left by a hook that
+ * was torn down mid-run must not hide the check's result), and never once a
+ * run of it ended after the marker's start.
+ */
+function isForegroundRunning(progress: RunningCheck, last: { at: number } | undefined, cfg: Config, now: number): boolean {
+  return now - progress.startedAt <= cfg.verifyTimeoutSec * 1000 + 60_000 && (last === undefined || last.at < progress.startedAt)
+}
+
 /**
  * The Tests tab: each check that applies to the change as it stands on this
  * tree, with what a failure printed and where its whole output was kept, so
- * a person can open the log; a check not run here names its last run.
+ * a person can open the log; a check not run here names its last run. A
+ * check running now shows it: a background one what it has printed so far,
+ * a foreground one since when (its output is read when it ends).
  */
-export function testsDetail(loop: Loop, cfg: Config, now: number): DetailLine[] {
+export function testsDetail(loop: Loop, cfg: Config, now: number, running: Running = {}): DetailLine[] {
   if (cfg.verify.length === 0) {
     return [{ text: 'No verify commands are set: devloop.json "verify".', color: 'subtle' }]
   }
@@ -166,7 +213,13 @@ export function testsDetail(loop: Loop, cfg: Config, now: number): DetailLine[] 
   }
   const lines = states.flatMap((one): DetailLine[] => {
     const last = loop.verify.runs?.[one.run]
-    const when = one.state === 'running' && one.startedAt !== null ? ` · started ${ago(now - one.startedAt)} ago`
+    const progress = running[one.run]
+    // A foreground check running now (a stop's or a person's run): its row says so, and since when.
+    if (!one.isBackground && progress !== undefined && isForegroundRunning(progress, last, cfg, now)) {
+      return [{ text: `${GLYPHS.running} ${one.run}: running now · since ${clockOf(progress.startedAt)} (its output shows when it ends)`, color: MARKS.running }]
+    }
+    const live = one.state === 'running' ? runningLines(progress?.startedAt === one.startedAt ? progress : undefined, now) : []
+    const when = one.state === 'running' && one.startedAt !== null ? ` · started ${since(now - one.startedAt)} ago`
       : one.durationMs !== null && one.state !== 'not run' ? ` · took ${ago(one.durationMs)}` : ''
     const log = one.saved ?? last?.saved ?? null
     const earlier = one.state === 'not run' && last !== undefined ? `    Last run, on an earlier tree: ${last.outcome}` : null
@@ -179,8 +232,9 @@ export function testsDetail(loop: Loop, cfg: Config, now: number): DetailLine[] 
       ...(named === '' ? [] : named.split('\n').map(line => ({ text: line, color: 'error' as const }))),
       ...again,
       ...one.lines.split('\n').filter(line => line.trim() !== '').slice(0, 6).map(line => ({ text: `    ${line}`, color: 'subtle' as const })),
+      ...live,
       ...(earlier === null ? [] : [{ text: earlier, color: 'subtle' as const }]),
-      ...(log === null ? [] : [{ text: `    Log: ${log}` }]),
+      ...(log === null ? [] : [{ text: one.state === 'running' ? `    Log of its last run (this run's is kept when it ends): ${log}` : `    Log: ${log}` }]),
     ]
   })
 
@@ -201,7 +255,7 @@ export function reviewDetail(loop: Loop, cfg: Config, checks: readonly Check[]):
 
   return [
     { text: part === null ? 'Review: not needed at this risk' : `Review: ${part.text}`, color: part?.color },
-    { text: `Round ${loop.review.round} of ${cfg.maxReviewRounds}${ended === 'cap' ? ' · rounds spent: a person reads the change' : ended === 'stalled' ? ' · stalled: a person reads the change' : ended === 'pass' ? ' · passed' : ''}`, color: 'subtle' },
+    { text: `Round ${loop.review.round} of ${cfg.maxReviewRounds}${ended === 'cap' ? ' · rounds spent: a person reads the change, or Review below starts a fresh review' : ended === 'stalled' ? ' · stalled: a person reads the change, or Review below starts a fresh review' : ended === 'pass' ? ' · passed' : ''}`, color: 'subtle' },
     ...loop.review.agents.map(one => ({ text: `  Reviewer ${one.name} (${one.mode})${one.answer === null ? ': working' : ': answered'}`, color: 'subtle' as const })),
     ...(loop.review.summary ?? '').split('\n').filter(line => line.trim() !== '').map(line => ({ text: line })),
     { text: open.length === 0 ? 'No open findings' : `${open.length} open finding${open.length === 1 ? '' : 's'}`, color: open.length === 0 ? 'success' : 'warning' },

@@ -4,12 +4,13 @@
 import { atom, read, update } from 'claude-code'
 import type { EngineInterface } from 'claude-code'
 
-import type { Activity, CheckRecord, FeatureStatus, Loop, LoopEvent, Mode, PaneTab, Question, SectionDecision, SettingsDraft } from '../types'
+import type { Activity, CheckRecord, RunningCheck, FeatureStatus, Loop, LoopEvent, Mode, PaneTab, Question, SectionDecision, SettingsDraft } from '../types'
 import { EMPTY_CACHE } from './cache'
 import { hasMode, withRails, workOf } from './modes'
 import { modePhase } from './statusbar'
 import type { CacheState } from './cache'
 import { parseConfig } from './config'
+import { NOTHING_YET } from './progress'
 import { FRESH } from './fresh'
 import { decidePolicy } from './inforce'
 import type { InForce } from './inforce'
@@ -56,6 +57,46 @@ const MODE = atom({ plugin: 'devloop', key: 'mode' } as const, 'off' as Mode)
 const TAB = atom({ plugin: 'devloop', key: 'tab' } as const, 'gate' as PaneTab)
 /** What agents are doing, for the row above the prompt: written by the activity timer, read while drawing. */
 const ACTIVITY = atom({ plugin: 'devloop', key: 'activity' } as const, { frame: 0, tasks: [] } as Activity)
+
+/**
+ * What each check running now has printed so far, keyed by repository root
+ * and command: a background run's progress about once a second while it
+ * runs, a foreground run's start alone. Read while drawing the Tests tab.
+ */
+export type Running = Record<string, RunningCheck>
+export type { RunningCheck }
+const PROGRESS = atom({ plugin: 'devloop', key: 'progress' } as const, {} as Running)
+const progressKey = (root: string, run: string): string => `${root}\n${run}`
+
+/** This repository's running checks as last written, by command. */
+export async function runningOf($: Engine, root: string): Promise<Running> {
+  const all = await read($, PROGRESS)
+
+  return Object.fromEntries(Object.entries(all).filter(([key]) => key.startsWith(`${root}\n`)).map(([key, one]) => [key.slice(root.length + 1), one]))
+}
+
+/** Writes one check's progress; a write redraws the pane. */
+export async function setProgress($: Engine, root: string, run: string, next: RunningCheck): Promise<void> {
+  await update($, PROGRESS, before => ({ ...before, [progressKey(root, run)]: next }))
+}
+
+/** Drops this repository's progress: at a session's start, no run of an earlier session or module is going here. */
+export async function clearProgress($: Engine, root: string): Promise<void> {
+  await update($, PROGRESS, before => Object.fromEntries(Object.entries(before).filter(([key]) => !key.startsWith(`${root}\n`))))
+}
+
+/** Drops one check's progress when it belongs to the run that started at `startedAt`, never a later run's. */
+export async function dropProgress($: Engine, root: string, run: string, startedAt: number): Promise<void> {
+  await update($, PROGRESS, before => {
+    const key = progressKey(root, run)
+    if (before[key]?.startedAt !== startedAt) {
+      return before
+    }
+    const { [key]: _dropped, ...rest } = before
+
+    return rest
+  })
+}
 
 /** The agents' activity as last sampled. */
 export async function activityOf($: Engine): Promise<Activity> {
@@ -1059,7 +1100,7 @@ export type Verified = {
  * first, and a check with \`when\` whose covered files are as they were when
  * it passed is not run again.
  */
-async function verify($: Engine, at: Place, cfg: Config, loop: Loop, profile: Profile, tree: string | null, timeoutSec = cfg.verifyTimeoutSec): Promise<Verified> {
+async function verify($: Engine, at: Place, cfg: Config, loop: Loop, profile: Profile, tree: string | null, timeoutSec = cfg.verifyTimeoutSec, isFresh = false): Promise<Verified> {
   // A pass is recorded per check with the tree it ran on: a check that
   // already passed on this very tree is not run again, and every other one is.
   const failedLast = loop.verify.status === 'fail' ? loop.verify.failed : null
@@ -1075,20 +1116,23 @@ async function verify($: Engine, at: Place, cfg: Config, loop: Loop, profile: Pr
   const passedKeys: Record<string, string> = {}
   const runs: Record<string, CheckRecord> = {}
   for (const step of steps) {
-    if (tree !== null && loop.verify.passedOn[step.run] === tree) {
+    // A person's own run (`isFresh`) runs every check again, a pass on this tree or on its covered files included.
+    if (!isFresh && tree !== null && loop.verify.passedOn[step.run] === tree) {
       passed.push(step.run)
       Object.assign(passedKeys, covered(step.run))
       continue
     }
     // A pass kept against the files the check covers (decision 7): never for the check that failed last.
-    if (step.run !== failedLast && isCoveredPass(step, cfg, (loop.verify.covered ?? {})[step.run], keys[step.run] ?? null)) {
+    if (!isFresh && step.run !== failedLast && isCoveredPass(step, cfg, (loop.verify.covered ?? {})[step.run], keys[step.run] ?? null)) {
       passed.push(step.run)
       carried.push(step.run)
       Object.assign(passedKeys, covered(step.run))
       continue
     }
     const began = await $.clock.now()
-    let ran = await run($, step.run, at.root, timeoutSec, cfg.checkEnv)
+    // The Tests tab shows it running while it runs (its output shows when it ends: a foreground check's is not read as it prints).
+    await setProgress($, at.root, step.run, { ...NOTHING_YET, startedAt: began }).catch(() => undefined)
+    let ran = await run($, step.run, at.root, timeoutSec, cfg.checkEnv).finally(() => dropProgress($, at.root, step.run, began).catch(() => undefined))
     // A check that could not run is not a flake: rerunning it changes nothing.
     if (!ran.isPassing && ran.outcome === 'fail') {
       const passedOn = loop.verify.passedOn[step.run]
@@ -1096,7 +1140,9 @@ async function verify($: Engine, at: Place, cfg: Config, loop: Loop, profile: Pr
       // A check a person marked flaky gets its reruns whatever changed; any other, one, when nothing it watches changed since it passed.
       const reruns = (step.retries ?? 0) > 0 ? step.retries ?? 0 : isFlakeSuspect(step, passedOn !== undefined, since) ? 1 : 0
       for (let n = 0; n < reruns && !ran.isPassing && ran.outcome === 'fail'; n += 1) {
-        ran = await run($, step.run, at.root, timeoutSec, cfg.checkEnv)
+        const again = await $.clock.now()
+        await setProgress($, at.root, step.run, { ...NOTHING_YET, startedAt: again }).catch(() => undefined)
+        ran = await run($, step.run, at.root, timeoutSec, cfg.checkEnv).finally(() => dropProgress($, at.root, step.run, again).catch(() => undefined))
         if (ran.isPassing) {
           flaky.push(step.run)
         }
@@ -1143,10 +1189,10 @@ export type VerifiedNow = {
  * outcome down. The one place that sets `verify`, so a pass always names the
  * tree and the profile it covers.
  */
-export async function verifyNow($: Engine, at: Place, cfg: Config, profile: Profile, timeoutSec = cfg.verifyTimeoutSec): Promise<VerifiedNow> {
+export async function verifyNow($: Engine, at: Place, cfg: Config, profile: Profile, timeoutSec = cfg.verifyTimeoutSec, isFresh = false): Promise<VerifiedNow> {
   const snap = await snapshot($, at, cfg)
   const before = withSnapshot(await loopOf($), snap, cfg)
-  const ran = await verify($, at, cfg, before, profile, snap.tree, timeoutSec)
+  const ran = await verify($, at, cfg, before, profile, snap.tree, timeoutSec, isFresh)
   const now = await $.clock.now()
   const isRepeat = ran.fingerprint !== null && ran.fingerprint === before.verify.fingerprint
   await bump($, at.root, 'verify-runs')
@@ -1166,6 +1212,10 @@ export async function verifyNow($: Engine, at: Place, cfg: Config, profile: Prof
     if (snap.tree !== null) {
       for (const command of ran.passed) {
         passedOn[command] = snap.tree
+      }
+      // A check that failed on the very tree it passed on before (a person's fresh run): its pass there no longer stands.
+      if (ran.failed !== null && passedOn[ran.failed] === snap.tree) {
+        delete passedOn[ran.failed]
       }
     }
     // A check that failed keeps no covered-files key: it runs again (DESIGN 4.16).

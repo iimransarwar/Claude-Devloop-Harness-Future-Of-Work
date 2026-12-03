@@ -11,11 +11,11 @@ import { groundingMode } from './grounding'
 import { appendEntry, attributionReport, closeQuestion, handoffEntry, handoffEntries, questionsReport, tailLines } from './context'
 import type { BriefFacts, HandoffInput } from './context'
 import { testHashesOf } from './evidence'
-import { approvalsFor, approvers, featureCounts, gate, isShippable, tierFor } from './gate'
+import { approvalsFor, approvers, featureCounts, gate, isCapSpent, isShippable, isStallSpent, tierFor } from './gate'
 import type { GateFacts } from './gate'
 import { lintInjection, lintInstructions, lintSkills, makeTargets, namedCommands, referencedPaths } from './lint'
 import type { InstructionFile, LintItem } from './lint'
-import { isCredentialName, isSecretPlace, judgeWrite, liftClause, lintCheck, place, RULES, whereOf } from './rules'
+import { backgroundFor, isCredentialName, isSecretPlace, judgeWrite, liftClause, lintCheck, place, RULES, whereOf } from './rules'
 import { findingsReport, resolveFinding, startReview } from './review'
 import { actorOf, audit, confirm, inputsOf, isFromPerson, keepRecord } from './journal'
 import { modeCommand, modesPicker, workOf } from './work'
@@ -26,7 +26,7 @@ import {
 } from './learning'
 import { hooksCommand, noteEvidence, sandboxCommand, sandboxLines } from './portability'
 import { prove } from './ship'
-import { rerunBackground } from './background'
+import { rerunBackground, runningHere } from './background'
 import { claimLines, readyFor } from './claims'
 import { claimsOf, clearSpecClaims, endWatches, followupsFor, ghStatus, releaseClaim, seatOfPlace } from './coord'
 import { followupLines } from './followup'
@@ -43,7 +43,7 @@ import type { InForce, RefusedCheck } from './state'
 import type { Engine, Place, Snapshot } from './state'
 import { CHECK_BASE, FORMATTERS, INSTRUCTION_FILES, readInstructionFiles } from './scripts'
 import { RESIDUAL_RISKS } from './residual'
-import { modePhase } from './statusbar'
+import { modePhase, since } from './statusbar'
 import { isAtLimit, limitDoctor, limitOn, unscopedFull } from './limits'
 import { continueCommand } from './rounds'
 import { learningDoctor, maybePropose, rulesCommand } from './learner'
@@ -57,9 +57,10 @@ export const HELP = `/devloop                 where the change stands and what t
 /devloop settings        change devloop's settings in a popup (a person's)
 /devloop spec <name>     start (or reopen) a spec; only the spec and its tests change until approved
 /devloop approve         approve the spec as written and unlock the build (a person's call)
-/devloop verify          run the fast and full verify checks now; typed by a person, it also starts again,
-                         in the background, each background check that failed or could not run on this code
-/devloop review          start an independent review round
+/devloop verify          run the fast and full verify checks now; typed by a person (or Run checks in the
+                         Tests tab), every check runs again, the background ones once the others pass
+/devloop review          start an independent review round; typed by a person once the rounds are spent,
+                         it asks, then starts a fresh one
 /devloop continue [n]    allow n more failed rounds on this branch past the loop limit (a person's call)
 /devloop gate            prove the gate now and answer with an exit code (0 green, 1 not), for CI
 /devloop findings        review findings: open, deferred backlog, resolved
@@ -1245,12 +1246,34 @@ export async function command($: Engine, e: CommandRunInput, turnId: string | nu
       if (cfg.verify.length === 0) {
         return { text: 'devloop.json names no verify commands.' }
       }
-      const { ran, isRepeat } = await verifyNow($, at, cfg, 'full')
+      // A person's run is every check, run now: each foreground check again, even one that passed on this code, then, once
+      // they pass (as at a stop), every background check again. Never the agent's: on unchanged code only a person re-rolls
+      // a result (Fable review of 0.16.0, item B); the agent's runs what has no pass on this tree and starts no background check.
+      const isPerson = isFromPerson(e)
+      // A background check still running here is left to finish unless the person says to start it again (asked first, not after the foreground run).
+      let restart: string[] = []
+      if (isPerson) {
+        const snap = await snapshot($, at, cfg)
+        await save($, at.root, before => withSnapshot(before, snap, cfg))
+        const going = await runningHere($, at, cfg, snap.tree).catch(() => [])
+        const now = await $.clock.now()
+        const named = going.map(one => `${one.run} (started ${since(now - one.startedAt)} ago)`).join(', ')
+        if (going.length > 0 && await confirm($, `Still running in the background on this code: ${named}. Stop ${going.length === 1 ? 'it' : 'them'} and start again, or let ${going.length === 1 ? 'it' : 'them'} finish?`, 'Start again', 'Let it finish')) {
+          restart = going.map(one => one.run)
+        }
+      }
+      const { ran, isRepeat } = await verifyNow($, at, cfg, 'full', cfg.verifyTimeoutSec, isPerson)
+      let background = ''
+      if (isPerson) {
+        const after = await loopOf($)
+        if (ran.isPassing) {
+          const { started, running } = await rerunBackground($, at, cfg, after.tree, restart).catch(() => ({ started: [] as string[], running: [] as string[] }))
+          background = `${started.length > 0 ? `\nRunning again in the background (the Tests tab shows each as it runs): ${started.join(' ; ')}` : ''}${running.length > 0 ? `\nAlready running in the background on this code, left to finish: ${running.join(' ; ')}` : ''}`
+        } else if (backgroundFor(cfg.verify, after.changed).length > 0) {
+          background = '\nThe background checks were not started: they start once the checks above pass, as at a stop.'
+        }
+      }
       const flaky = ran.flaky.length > 0 ? `\nPassed on a rerun, recorded as flaky: ${ran.flaky.join(' ; ')}` : ''
-      // A person's re-run also starts again, in the background, each background check that failed or could not run on this tree.
-      // Never the agent's: on unchanged code only a person re-rolls a failure (Fable review of 0.16.0, item B).
-      const again = isFromPerson(e) ? await rerunBackground($, at, cfg, (await loopOf($)).tree).catch(() => []) : []
-      const background = again.length > 0 ? `\nRunning again in the background (it failed or could not run on this code): ${again.join(' ; ')}` : ''
 
       return {
         text: ran.isPassing
@@ -1260,7 +1283,16 @@ export async function command($: Engine, e: CommandRunInput, turnId: string | nu
     }
     case 'review': {
       const snap = await snapshot($, at, cfg)
-      await save($, at.root, before => withSnapshot(before, snap, cfg))
+      const loop = await save($, at.root, before => withSnapshot(before, snap, cfg))
+      // A review that stopped (its rounds spent, or stalled) starts again only on a person's yes: a fresh cycle from round 1.
+      const stopped = loop.review.status === 'running' ? null : isStallSpent(loop.review) ? 'two rounds in a row closed no finding' : isCapSpent(loop.review, cfg) ? `its ${cfg.maxReviewRounds} rounds are spent` : null
+      if (isFromPerson(e) && stopped !== null) {
+        const yours = loop.findings.filter(one => one.status === 'open' && one.route === 'decision').map(one => one.id)
+        const question = `This change's review has stopped: ${stopped}. Start a fresh review of the change as it stands? It starts the reviewers again (their cost) as round 1 of a new cycle of up to ${cfg.maxReviewRounds} rounds.${yours.length > 0 ? ` ${yours.join(', ')} stay open for you to settle either way.` : ''}`
+        if (await confirm($, question, 'Start a fresh review', 'Leave it')) {
+          return { text: await startReview($, at, false, true, true) }
+        }
+      }
 
       return { text: await startReview($, at, false, isFromPerson(e)) }
     }

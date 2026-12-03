@@ -120,8 +120,9 @@ export function changeRecord(loop: Loop, cfg: Config, facts: RecordFacts): Chang
     files: loop.changed.slice(0, 2000).map(file => clip(file, 400)),
     lines: loop.size.lines,
     fixRounds: loop.tally.fixRounds,
-    reviewRounds: loop.review.round,
-    isFirstPass: reviewed ? loop.review.round === 1 && loop.review.status === 'pass' : null,
+    // A fresh review a person started over a stopped cycle: that cycle's rounds count too, and the change passed no first round.
+    reviewRounds: loop.review.round + (loop.review.restartedRounds ?? 0),
+    isFirstPass: reviewed ? loop.review.round === 1 && loop.review.status === 'pass' && (loop.review.restartedRounds ?? 0) === 0 : null,
     vacuous: loop.approval?.vacuous ?? [],
     exemptionsUsed: loop.exemptionsUsed.map(one => clip(one, 400)),
     findings: {
