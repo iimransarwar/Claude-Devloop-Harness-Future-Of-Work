@@ -48,7 +48,7 @@ test('the status bar shows a background run, then its result', () => {
   const running = { ...at, background: { slow: { tree: 't1', startedAt: 0 } } }
   expect(barParts(running, cfg, [], 12 * 60_000)?.tests).toEqual({ text: 'running 12m…', color: 'warning' })
   expect(barParts(running, cfg, [])?.tests).toEqual({ text: 'running…', color: 'warning' })
-  expect(barParts({ ...at, verify: { ...at.verify, runs: { slow: failed } } }, cfg, [])?.tests).toEqual({ text: '✗ failing', color: 'error' })
+  expect(barParts({ ...at, verify: { ...at.verify, runs: { slow: failed } } }, cfg, [])?.tests).toEqual({ text: '✗ 1 check failing', color: 'error' })
   expect(barParts({ ...at, verify: { ...at.verify, passedOn: { slow: 't1' } } }, cfg, [])?.tests).toEqual({ text: '✓ passed', color: 'success' })
 })
 test('the bar says what the gate says: a background check that could not run, a foreground failure first, nothing on record after an edit', () => {

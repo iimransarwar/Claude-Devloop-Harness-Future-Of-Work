@@ -44,7 +44,7 @@ export const ACTIONS: readonly Action[] = [
   { name: 'sandbox', description: 'Print the sandbox settings that match the policy' },
   { name: 'settings', description: "Change devloop's settings in a popup (a person's)" },
   { name: 'spec', description: 'Start or reopen a spec; only the spec and its tests change until approved', argumentHint: '<name>' },
-  { name: 'verify', description: 'Run the fast and full verify checks now' },
+  { name: 'verify', description: 'Run the fast and full verify checks now; typed by a person, also again each background check that failed or could not run on this code' },
 ]
 
 /** A failed call's reason, as a person reads it: without the engine's `<plugin>: $.<call>:` lead or a closing period. */

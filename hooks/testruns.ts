@@ -5,6 +5,7 @@
 
 import type { BackgroundRun, CheckRecord, Loop } from '../types'
 import type { Config } from './config'
+import { failuresText } from './failures'
 import { infraAdvice } from './output'
 import { backgroundFor, stepsFor } from './rules'
 
@@ -45,6 +46,8 @@ export type TestState = {
   lines: string
   /** Where a failure's whole output was kept; null otherwise. */
   saved: string | null
+  /** The failing tests a failure on this tree named (quoted); null otherwise. */
+  failures: CheckRecord['failures'] | null
 }
 
 /**
@@ -55,7 +58,7 @@ export type TestState = {
  */
 export function testStates(loop: Loop, cfg: Config): TestState[] {
   return [...stepsFor(cfg.verify, 'full', loop.changed), ...backgroundFor(cfg.verify, loop.changed)].map((step): TestState => {
-    const base = { run: step.run, isBackground: step.background === true, durationMs: loop.verify.runs?.[step.run]?.durationMs ?? null, startedAt: null, lines: '', saved: null }
+    const base = { run: step.run, isBackground: step.background === true, durationMs: loop.verify.runs?.[step.run]?.durationMs ?? null, startedAt: null, lines: '', saved: null, failures: null }
     const running = runningOn(loop, step.run)
     if (running !== null) {
       return { ...base, state: 'running', startedAt: running.startedAt }
@@ -65,7 +68,7 @@ export function testStates(loop: Loop, cfg: Config): TestState[] {
     }
     const here = recordOn(loop, step.run)
     if (here !== null && here.outcome !== 'pass') {
-      return { ...base, state: here.outcome === 'fail' ? 'fail' : 'could not run', lines: here.lines, saved: here.saved }
+      return { ...base, state: here.outcome === 'fail' ? 'fail' : 'could not run', lines: here.lines, saved: here.saved, failures: here.failures ?? null }
     }
 
     return { ...base, state: 'not run' }
@@ -101,7 +104,7 @@ export function backgroundNotice(loop: Loop, cfg: Config, now: number): string |
       case 'pass':
         return [`${name} passed in the background on this tree${one.durationMs === null ? '' : ` (${ago(one.durationMs)})`}.`]
       case 'fail':
-        return [[`${name} failed in the background on this tree (${ago(one.durationMs ?? 0)}):`, one.lines, one.saved === null ? '' : `The whole output is in ${one.saved}.`].filter(part => part !== '').join('\n')]
+        return [[`${name} failed in the background on this tree (${ago(one.durationMs ?? 0)}):`, failuresText(one.failures), one.lines, one.saved === null ? '' : `The whole output is in ${one.saved}.`, 'It does not run again by itself on this code: a change runs it again, or the person re-runs it (/devloop verify, or Run checks in the Tests tab).'].filter(part => part !== '').join('\n')]
       case 'could not run':
         return [infraAdvice(one.run, recordOn(loop, one.run)?.outcome ?? 'killed', cfg.verifyTimeoutSec, true)]
       default:
@@ -123,8 +126,11 @@ export function testLines(loop: Loop, cfg: Config, now: number): string[] {
     switch (one.state) {
       case 'pass':
         return `✓ passed: ${one.run}${tag}${took}`
-      case 'fail':
-        return `✗ failing: ${one.run}${tag}${one.lines !== '' ? `\n    ${one.lines.split('\n').slice(0, 5).join('\n    ')}` : ''}`
+      case 'fail': {
+        const named = failuresText(one.failures, '    ')
+
+        return `✗ failing: ${one.run}${tag}${named === '' ? '' : `\n${named}`}${one.lines !== '' ? `\n    ${one.lines.split('\n').slice(0, 5).join('\n    ')}` : ''}`
+      }
       case 'could not run':
         return `! could not run: ${one.run}${tag}`
       case 'running':

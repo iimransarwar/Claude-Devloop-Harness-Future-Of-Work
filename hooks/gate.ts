@@ -228,7 +228,9 @@ function verificationRow(loop: Loop, cfg: Config, tier: Tier, facts: GateFacts):
   }
   const failing = waiting.filter(run => recordOn(loop, run)?.outcome === 'fail')
   if (failing.length > 0) {
-    return { label, isMet: false, note: `failing: ${list(failing)} (in the background)` }
+    // Only a devloop run clears it: the agent's own re-run of a test does not count, and on the same code it does not run again by itself.
+    const first = failing.map(run => recordOn(loop, run)?.failures?.tests[0]).find(one => one !== undefined)
+    return { label, isMet: false, note: `failing: ${list(failing)} (in the background)${first === undefined ? '' : `; first failing test (quoted): "${first.slice(0, 120).replace(/"/g, "'")}"`}. Only a devloop run clears it: a code change runs it again, or a person re-runs it on this code with /devloop verify` }
   }
   // Not found or killed: it is not started again on this tree, so the next stop would not help.
   const couldNot = waiting.flatMap(run => {

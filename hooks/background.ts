@@ -14,11 +14,12 @@ import type { HookStream, ProcessSpawnChunk, ProcessSpawnResult } from 'claude-c
 import type { CheckRecord, Loop, Outcome } from '../types'
 import type { Config } from './config'
 import { isAtLimit, isCoveredPass } from './limits'
+import { failedTestsIn, failuresText } from './failures'
 import { classify, distill, infraAdvice } from './output'
 import { countFailedRound, reachLimit } from './rounds'
 import { backgroundFor, matchesAny } from './rules'
 import { hasMode } from './modes'
-import { checkArgv, coveredKeys, credentialNames, keepOutput, loopOf, note, record as recordEvent, save, snapshot } from './state'
+import { checkArgv, coveredKeys, credentialNames, failuresOf, keepOutput, loopOf, note, record as recordEvent, save, snapshot } from './state'
 import type { Engine, Place } from './state'
 import { ago } from './testruns'
 
@@ -40,8 +41,15 @@ const settling = new Set<Promise<void>>()
 
 const idOf = (root: string, run: string): string => `${root}\n${run}`
 
+/**
+ * What the agent is told after a background failure on its tree: it runs
+ * again once the code changes, never by itself on the same code. A flaky
+ * test is the person's to re-run (or to mark with "retries").
+ */
+export const RERUN_ADVICE = 'Fix the failure and stop: the check runs again in the background after a stop that changed the code. On the same code it does not run again by itself; if the failure is a flaky test, say so and stop, and the person re-runs it (/devloop verify, or Run checks in the Tests tab) or sets "retries" on the check in devloop.json.'
+
 /** What a stored loop says when a run ended with the session or the plugin, before it could be recorded. */
-const abandoned = (run: string): string => `background: ${run} did not finish (the session or plugin ended); it starts again at the next stop`
+const abandoned = (run: string): string => `background: ${run} did not finish (the session or plugin ended); it starts again at the next stop, unless it had already failed on this code (then a person re-runs it with /devloop verify)`
 
 /** Whether the check has a result on the tree: a pass, or a run recorded on it whose tree did not change while it ran (rule 1). */
 function hasResult(loop: Loop, run: string, tree: string): boolean {
@@ -72,12 +80,15 @@ function cancel($: Engine, id: string): void {
  * says, when a run ends, whether the main loop has no turn going, so a
  * failure may wake it.
  */
-export async function startBackground($: Engine, at: Place, cfg: Config, tree: string | null, isIdle: () => boolean): Promise<string[]> {
+export async function startBackground($: Engine, at: Place, cfg: Config, tree: string | null, isIdle: () => boolean, again: readonly string[] = []): Promise<string[]> {
   if (tree === null) {
     return []
   }
   const loop = await loopOf($)
-  const due = backgroundFor(cfg.verify, loop.changed).filter(step => !hasResult(loop, step.run, tree) && live.get(idOf(at.root, step.run))?.tree !== tree)
+  // `again`: the checks a person asked to run once more on this tree (rerunBackground); a pass on it is never run again.
+  const isAgain = (run: string): boolean => again.includes(run) && loop.verify.passedOn[run] !== tree
+  // A person's re-run starts only what they asked for; a stop starts what has no result on the tree.
+  const due = backgroundFor(cfg.verify, loop.changed).filter(step => (again.length > 0 ? isAgain(step.run) : !hasResult(loop, step.run, tree)) && live.get(idOf(at.root, step.run))?.tree !== tree)
   if (due.length === 0) {
     return []
   }
@@ -94,7 +105,7 @@ export async function startBackground($: Engine, at: Place, cfg: Config, tree: s
     const wasLive = live.has(id)
     cancel($, id)
     const key = keys[step.run] ?? null
-    if (isCoveredPass(step, cfg, (loop.verify.covered ?? {})[step.run], key)) {
+    if (!isAgain(step.run) && isCoveredPass(step, cfg, (loop.verify.covered ?? {})[step.run], key)) {
       carried.push(step.run)
       continue
     }
@@ -124,6 +135,29 @@ export async function startBackground($: Engine, at: Place, cfg: Config, tree: s
   }
 
   return started.filter(({ one }) => !one.isCancelled).map(({ run }) => run)
+}
+
+/**
+ * A person's re-run (`/devloop verify`, the Tests tab's Run checks): starts
+ * again each background check that failed or could not run on `tree` and is
+ * not running there now. A check that passed there is never run again. The
+ * agent is not woken by its end, and a failure on the same tree that failed
+ * before counts no further failed round. Returns the commands started.
+ */
+export async function rerunBackground($: Engine, at: Place, cfg: Config, tree: string | null): Promise<string[]> {
+  if (tree === null) {
+    return []
+  }
+  const loop = await loopOf($)
+  const again = backgroundFor(cfg.verify, loop.changed)
+    .map(step => step.run)
+    .filter(run => {
+      const last = loop.verify.runs[run]
+
+      return loop.verify.passedOn[run] !== tree && last !== undefined && last.tree === tree && !last.isOlderTree && last.outcome !== 'pass'
+    })
+
+  return again.length === 0 ? [] : startBackground($, at, cfg, tree, () => false, again)
 }
 
 /**
@@ -219,7 +253,8 @@ async function life($: Engine, at: Place, cfg: Config, run: string, one: Live): 
   if (one.isCancelled) {
     return
   }
-  const written = finish($, at, cfg, run, one, chunks.join('').slice(-100_000), ended).catch((error: unknown) => {
+  const full = chunks.join('')
+  const written = finish($, at, cfg, run, one, full.slice(-100_000), ended, outcomeOf(ended, full) === 'fail' ? failedTestsIn(full) : []).catch((error: unknown) => {
     $.ui.log(`devloop: the background check ${run} ended, but its result could not be recorded: ${String(error)}`, { to: 'debug' })
   })
   settling.add(written)
@@ -254,11 +289,14 @@ function told(run: string, record: CheckRecord): string {
  * other end drops that key; on a tree that changed while it ran, the record
  * says so and nothing counts as a pass.
  */
-async function finish($: Engine, at: Place, cfg: Config, run: string, one: Live, raw: string, ended: ProcessSpawnResult | null): Promise<void> {
+async function finish($: Engine, at: Place, cfg: Config, run: string, one: Live, raw: string, ended: ProcessSpawnResult | null, named: readonly string[]): Promise<void> {
   const outcome = outcomeOf(ended, raw)
   const snap = await snapshot($, at, cfg)
   const now = await $.clock.now()
   const saved = await keepOutput($, at, run, raw)
+  // A report file says nothing of which run wrote it: it is read only when no other background check was running beside this one.
+  const isAlone = Object.keys((await loopOf($)).background).every(other => other === run)
+  const failures = outcome === 'fail' ? await failuresOf($, at, named, one.startedAt, isAlone).catch(() => null) : null
   const record: CheckRecord = {
     tree: one.tree,
     outcome,
@@ -267,7 +305,11 @@ async function finish($: Engine, at: Place, cfg: Config, run: string, one: Live,
     lines: outcome === 'pass' ? '' : distill(raw).split('\n').slice(0, 10).join('\n'),
     isOlderTree: snap.tree !== one.tree,
     saved,
+    ...(failures === null ? {} : { failures }),
   }
+  // The same check failed on this same tree before: a person's re-run that fails again counts no further round.
+  const last = (await loopOf($)).verify.runs[run]
+  const isRepeat = last !== undefined && last.outcome === 'fail' && !last.isOlderTree && last.tree === one.tree
   // The session moved to another repository meanwhile: its loop is not this one. The entry stays, and is started again at the next stop here.
   if ((await loopOf($)).root !== at.root) {
     $.ui.log(`devloop: the background check ${run} ended after the session left ${at.root}; it runs again at the next stop there`, { to: 'debug' })
@@ -293,7 +335,7 @@ async function finish($: Engine, at: Place, cfg: Config, run: string, one: Live,
 
     return note({ ...before, ...reproduced, verify, background: Object.fromEntries(Object.entries(before.background).filter(([command]) => command !== run)) }, 'verify', told(run, record), now)
   })
-  await report($, at, cfg, run, record, after, snap.branch, one.isIdle)
+  await report($, at, cfg, run, record, after, snap.branch, one.isIdle, isRepeat)
 }
 
 /**
@@ -305,7 +347,7 @@ async function finish($: Engine, at: Place, cfg: Config, run: string, one: Live,
  * enforce mode, below the limit, an idle agent is woken to fix it, and at
  * the limit the limit's message is added once instead.
  */
-async function report($: Engine, at: Place, cfg: Config, run: string, record: CheckRecord, loop: Loop, branch: string | null, isIdle: () => boolean): Promise<void> {
+async function report($: Engine, at: Place, cfg: Config, run: string, record: CheckRecord, loop: Loop, branch: string | null, isIdle: () => boolean, isRepeat = false): Promise<void> {
   if (record.outcome === 'pass') {
     return
   }
@@ -320,9 +362,11 @@ async function report($: Engine, at: Place, cfg: Config, run: string, record: Ch
     return
   }
   const took = ago(record.durationMs)
-  $.ui.toast(`devloop: the background check \`${run}\` failed on this tree (${took}).`)
+  const first = record.failures?.tests[0]
+  $.ui.toast(`devloop: the background check \`${run}\` failed${isRepeat ? ' again' : ''} on this tree (${took})${first === undefined ? '' : `, first failing test (quoted): "${first.slice(0, 120).replace(/"/g, "'")}"`}.`)
   // While a spec is written its checks are expected to fail: recorded and shown, nothing counted (Review Focus 4).
-  if (loop.phase === 'spec') {
+  // A repeat on the same tree (a person's re-run) is the same failure: no further round, and no turn woken for it.
+  if (loop.phase === 'spec' || isRepeat) {
     return
   }
   const limit = await countFailedRound($, at.root, branch, { kind: 'fix', what: `${run} (background)`, files: [] })
@@ -345,9 +389,10 @@ async function report($: Engine, at: Place, cfg: Config, run: string, record: Ch
   }
   const text = [
     `The background check \`${run}\` failed on this tree (it ran ${took}).`,
+    failuresText(record.failures),
     record.lines,
     record.saved === null ? '' : `The whole output is in ${record.saved}.`,
-    'Fix the failure and stop; the check runs again in the background after your stop.',
+    RERUN_ADVICE,
   ].filter(part => part !== '').join('\n')
   // Resolves when that turn starts: never awaited, so a run's end waits on no turn.
   void $.prompt.submit({ text }).catch((error: unknown) => {

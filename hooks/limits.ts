@@ -168,7 +168,7 @@ export function checksForChange(cfg: Pick<Config, 'verify'>, changed: readonly s
     ...background.map(one => `\`${one.run}\` (runs in the background)`),
   ]
   // With no foreground check to run, say when the background ones start rather than that nothing applies.
-  const when = steps.length > 0 ? '' : background.length === 1 ? ' It starts at your next stop.' : ' They start at your next stop.'
+  const when = steps.length > 0 ? '' : background.length === 1 ? ' It starts at your next stop, unless it already ran on this code.' : ' They start at your next stop, unless they already ran on this code.'
 
   return `Checks for what you changed: ${named.join(', ')}.${when}`
 }
