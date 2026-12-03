@@ -335,7 +335,10 @@ Each verify check has a profile:
   session is running on the tree is left to finish unless the person, asked
   first, says to start it again. A check that passed on the tree and fails on
   such a run is failing there. A person's run wakes no turn, and its failure
-  counts no failed round toward the loop limit. The agent's
+  counts no failed round toward the loop limit. A pane button (Run checks,
+  Verify, Review, Status) returns at once and its command runs on, so the
+  open pane shows each check as it runs; its answer goes to the transcript
+  when it ends, and pressing it again while it runs starts nothing. The agent's
   `/devloop verify` runs only what has no pass on the tree and starts no
   background check, and the agent's own runs of a test never clear the row:
   only a devloop run does. A repeat failure on the same tree counts no

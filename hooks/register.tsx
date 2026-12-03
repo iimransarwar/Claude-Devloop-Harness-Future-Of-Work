@@ -754,6 +754,16 @@ const ACTIVITY_MS = 400
 /** The activity timer of this module's life: cancelled when a new session starts. */
 let activityTimer: { cancel: () => void } | undefined
 
+/** The pane's command buttons, by key: the words /devloop runs for each. */
+const PRESS_COMMANDS: Readonly<Record<string, string>> = { verify: 'verify', 'tests-verify': 'verify', review: 'review', 'review-run': 'review', status: 'status' }
+
+/** A pane button's command as /devloop answers it: typed by the person, whose hand the press is. */
+const personsCommand = (text: string): CommandRunInput =>
+  ({ command: 'devloop', args: text, origin: { kind: 'composer' }, presentation: { isFullscreen: false, columns: 80 } }) as CommandRunInput
+
+/** The pane buttons' commands still running, by the words each runs (`verify`, `review`). */
+const pressing = new Map<string, Promise<void>>()
+
 /**
  * One tick of the activity row: the running agents' own task descriptions
  * (the Agent call's few words), and the next spinner frame. Writes only
@@ -2435,6 +2445,28 @@ export const register: Register = on => {
 
   // ------------------------------------------------------------ the pane
 
+  // A command button's press (Run checks, Verify, Review, Status) ends at once and its command runs on, on this press's own
+  // `$`. While a press runs, the pane's drawing is held (not drawn again), and the `$` its Buttons' closures hold ends with
+  // that drawing: a Run checks that waited showed nothing of its checks until the pane was closed (0.17.0), and one that
+  // did not wait stopped at the first redraw. A second press while its command still runs starts nothing.
+  on('ui.press', ($, e, next) => {
+    const text = e.plugin === 'devloop' && e.component === 'Pane' && e.requestId === PANE ? PRESS_COMMANDS[e.element] : undefined
+    if (text === undefined) {
+      return next(e)
+    }
+    if (pressing.has(text)) {
+      $.ui.toast(`devloop: /devloop ${text} is still running from your last press.`, { timeoutMs: 6_000 })
+
+      return { element: e.element }
+    }
+    const running = answerCommand($, personsCommand(text), turnId)
+      .then(answer => { if (answer.text !== undefined && answer.text !== '') $.ui.log(answer.text) }, (error: unknown) => $.ui.log(`devloop: /devloop ${text} failed: ${String(error)}`, { to: 'debug' }))
+      .finally(() => pressing.delete(text))
+    pressing.set(text, running)
+
+    return { element: e.element }
+  })
+
   // The pane (DESIGN 4.10): tabs drawn from state. Drawing writes nothing;
   // the tab shown is state, written from a tab button's handler.
   on('ui.render', { component: 'Pane', requestId: PANE }, async ($, e) => {
@@ -2460,7 +2492,8 @@ export const register: Register = on => {
     const { passing, total } = featureCounts(loop)
     // A button answers as /devloop does, called directly: `$.command.run` from devloop skips devloop's own
     // command hook (the calling plugin's), so nothing answered. A press is the person's hand, so it runs as theirs.
-    const act = (text: string) => () => answerCommand($, { command: 'devloop', args: text, origin: { kind: 'composer' }, presentation: { isFullscreen: false, columns: 80 } } as CommandRunInput, turnId)
+    // The command buttons are answered by the `ui.press` hook above; this closure runs only where that hook did not answer.
+    const act = (text: string) => () => answerCommand($, personsCommand(text), turnId)
       .then(answer => { if (answer.text !== undefined && answer.text !== '') $.ui.log(answer.text) }, () => undefined)
     const show = (next: PaneTab) => () => setTab($, next)
     const tabs: [PaneTab, string][] = [['gate', 'Gate'], ['tests', 'Tests'], ['review', 'Review'], ['features', 'Features'], ['findings', 'Findings'], ['activity', 'Activity'], ['metrics', 'Metrics']]

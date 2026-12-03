@@ -7,7 +7,7 @@ import { FRESH } from '../hooks/fresh'
 import type { Check } from '../hooks/gate'
 import { barParts, reviewDetail, testsDetail } from '../hooks/statusbar'
 
-import { change, devloop, start, stop, world } from './world'
+import { change, devloop, start, stop, until, world } from './world'
 
 const step = (run: string): Step => ({ run, profile: 'full', when: null })
 const CHANGED = ['src/a.ts']
@@ -151,9 +151,11 @@ test('the pane buttons answer as /devloop does: Verify runs the checks and its a
   await stop($)
   w.logs.length = 0
   const ui = await $.ui.mount({ plugin: 'devloop', surface: 'terminal', component: 'Pane', requestId: 'devloop', props: PANE_PROPS } as never)
+  // A press ends at once and its command runs on (0.17.1): the answer is logged when the command ends.
+  const passes = () => w.logs.filter(line => line.includes('Verification passed: npm test')).length
   await ui.press({ key: 'verify' })
-  expect(w.logs.filter(line => line.includes('Verification passed: npm test')).length).toBe(1)
+  expect(await until(() => passes() === 1, () => ui.findAll({ type: 'Text' }))).toBe(true)
   await ui.press({ key: 'tab-tests' })
   await ui.press({ key: 'tests-verify' })
-  expect(w.logs.filter(line => line.includes('Verification passed: npm test')).length).toBe(2)
+  expect(await until(() => passes() === 2, () => ui.findAll({ type: 'Text' }))).toBe(true)
 })

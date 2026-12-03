@@ -11,7 +11,7 @@ import { progressAfter, progressText, shownOf, startReading } from '../hooks/pro
 import { since, testsDetail } from '../hooks/statusbar'
 import type { Config } from '../hooks/config'
 import type { Loop } from '../types'
-import { change, CONFIG, devloop, edit, start, stop, world } from './world'
+import { change, CONFIG, devloop, edit, start, stop, until, world } from './world'
 import type { Dollar, World } from './world'
 
 const SLOW = 'bash tests/run-all.sh'
@@ -168,6 +168,30 @@ describe('Run checks, one click: every check again', () => {
     expect(await devloop($, 'verify', { kind: 'sdk' })).not.toContain('Running again')
     expect(w.spawns.length).toBe(1)
     expect(w.ran.filter(one => one === 'npm test').length).toBe(ran)
+  })
+
+  test('the Run checks button ends its press at once: the open pane shows the check running, a second press starts nothing, and the answer is logged when it ends', async ($, on) => {
+    const w = world(on, BG); await start($); await stopOn($, w)
+    w.now += 60_000; w.spawns[0]?.finish(0, '(pass) all'); await whenSettled()
+    const ran = w.ran.filter(one => one === 'npm test').length
+    let release = (): void => undefined
+    w.held['npm test'] = new Promise<void>(resolve => { release = resolve })
+    const ui = await $.ui.mount({ plugin: 'devloop', surface: 'terminal', component: 'Pane', requestId: 'devloop', props: PANE_PROPS } as never)
+    await ui.press({ key: 'tab-tests' })
+    const tab = async () => (await ui.findAll({ type: 'Text' })).map(one => JSON.stringify(one)).join('\n')
+    const shows = async (text: string, isShown = true) => until(async () => (await tab()).includes(text) === isShown, tab)
+    const logged = (text: string) => w.logs.some(line => line.includes(text))
+    w.logs.length = 0
+    await ui.press({ key: 'tests-verify' })
+    // The press has ended while npm test still runs: the pane is drawn again with it running.
+    expect(await shows('npm test: running now')).toBe(true)
+    expect(w.ran.filter(one => one === 'npm test').length).toBe(ran + 1)
+    await ui.press({ key: 'tests-verify' })
+    expect(w.toasts.at(-1)).toBe('devloop: /devloop verify is still running from your last press.')
+    release()
+    expect(await until(() => logged(`Running again in the background (the Tests tab shows each as it runs): ${SLOW}`), tab)).toBe(true)
+    expect(w.ran.filter(one => one === 'npm test').length).toBe(ran + 1)
+    expect(await shows('npm test: running now', false)).toBe(true)
   })
 })
 
