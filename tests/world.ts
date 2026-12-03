@@ -159,6 +159,8 @@ export type World = {
   failOpen: boolean
   /** Each child the plugin started with `$.process.spawn`, in order: it runs until the test finishes it, or the plugin kills it. */
   spawns: Spawn[]
+  /** A check command whose `$.process.run` answers only once this settles: a check still running while the test looks. */
+  held: Record<string, Promise<void>>
 }
 
 /**
@@ -187,7 +189,7 @@ export function world(on: On, config: object | null = CONFIG, options: { isClock
     spawned: [], submitted: [], toasts: [], answer: 'Approve', questions: [], store: {}, onAsk: null,
     toolSpecs: [], registered: [], takenCommands: [], contexts: [], usage: { tokens: undefined, window: 1 }, envs: {}, envNames: ['PATH', 'HOME'], toolList: [], appended: [], instructionFiles: [], toolResults: {},
     scriptArgs: {}, ignored: {}, capped: null, hold: null, onHeld: null, unreadable: [], toolErrors: [], hookEnv: {}, diffs: {}, committable: null, headTree: null, hidden: [], differs: [], argvs: [], isDiskListed: false,
-    setupAnswers: null, offered: [], pythonVersion: null, cacheInstalls: [], cacheInstallExit: 0, logs: [], isGit: true, isSnapshotBroken: false, gitSubfolders: [], failWrite: null, failOpen: false, spawns: [],
+    setupAnswers: null, offered: [], pythonVersion: null, cacheInstalls: [], cacheInstallExit: 0, logs: [], isGit: true, isSnapshotBroken: false, gitSubfolders: [], failWrite: null, failOpen: false, spawns: [], held: {},
   }
   on('store.get', (_, e) => ({ value: w.store[e.key] }))
   on('store.set', (_, e) => {
@@ -350,7 +352,7 @@ export function world(on: On, config: object | null = CONFIG, options: { isClock
 
     return { value: [...children].map(([name, kind]) => ({ name, kind, size: 1, mtimeMs: 0, isLink: false })) }
   })
-  on('process.run', (_, e) => {
+  on('process.run', async (_, e) => {
     const command = e.argv[2] ?? ''
     const args = e.argv.slice(4)
     const tag = /# devloop:([a-z-]+)/.exec(command)?.[1]
@@ -465,6 +467,7 @@ export function world(on: On, config: object | null = CONFIG, options: { isClock
     }
     w.ran.push(command)
     w.argvs.push([...e.argv])
+    await w.held[command]
     if (e.argv[1] === '-lc') {
       w.envs[command] = 'all'
     }
@@ -602,6 +605,22 @@ export const turn = ($: Dollar, usage: { input?: number; read?: number; written?
 /** A compaction of the main conversation, as `/compact` raises it. */
 export const compact = ($: Dollar) => $.session.compact({ trigger: 'manual', messages: [{ role: 'user', text: 'earlier work', toolUses: [] }] })
 export const feature = async ($: Dollar, id: string): Promise<string> => String((await $.tool.call({ tool: 'mcp__devloop__feature_check', id })).result)
+
+/**
+ * Whether `isMet` comes true within a thousand engine round trips (`tick`, a
+ * call through the engine such as reading a mounted pane): for work a pane
+ * button's press left running (the press ends before its command does).
+ */
+export async function until(isMet: () => boolean | Promise<boolean>, tick: () => Promise<unknown>): Promise<boolean> {
+  for (let n = 0; n < 1000; n += 1) {
+    if (await isMet()) {
+      return true
+    }
+    await tick()
+  }
+
+  return false
+}
 
 /** Stands for the builder changing the working tree. */
 export function change(w: World, file: string): void {
