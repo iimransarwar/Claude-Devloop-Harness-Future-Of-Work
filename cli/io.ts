@@ -17,10 +17,10 @@ import { classify, distill } from '../hooks/output'
 import type { Outcome } from '../hooks/output'
 import { expandAllNow, expandGlobReviewed } from '../hooks/glob'
 import type { Listing } from '../hooks/glob'
-import { GLOB_ROUNDS, globsAnswered, globsWanted, lintChecks, patternsOf, physicalPath, place, whereOf } from '../hooks/rules'
+import { GLOB_ROUNDS, globsAnswered, globsWanted, lintChecks, patternsOf, physicalPath, place, readUnsaved, whereOf } from '../hooks/rules'
 import { ENV_NAMES } from '../hooks/shell'
 import type { Placed, Where } from '../hooks/rules'
-import { BASE_POLICY, CURRENT_BRANCH, FIND_BASE, LS_FILES, PUSH_RANGE, SNAPSHOT, checkArgv, readSnapshot, sweepSpecsOf } from '../hooks/scripts'
+import { BASE_POLICY, CURRENT_BRANCH, FIND_BASE, LS_FILES, PUSH_RANGE, SNAPSHOT, UNSAVED, checkArgv, readSnapshot, sweepSpecsOf } from '../hooks/scripts'
 import type { Snapshot } from '../hooks/scripts'
 import { isVersion2, TASKS_DIR, TASKS_OFF } from '../hooks/tasks'
 import type { TasksFacts } from '../hooks/tasks'
@@ -202,6 +202,21 @@ export function filesUnder(root: string, dirs: readonly string[]): Record<string
   const files = ran.out.split('\n').filter(line => line !== '')
 
   return Object.fromEntries(dirs.map(dir => [dir, files.filter(file => dir === '' || file === dir || file.startsWith(`${dir}/`))]))
+}
+
+/** The files at or beneath each path that git cannot bring back, as the module's `unsavedUnder`. */
+export function unsavedUnder(root: string, dirs: readonly string[]): Record<string, string[]> {
+  const listed = dirs.filter(dir => dir !== '')
+  if (listed.length === 0) {
+    return {}
+  }
+  const ran = script(UNSAVED, listed, root)
+  if (ran.code !== 0) {
+    return {}
+  }
+  const files = readUnsaved(ran.out)
+
+  return Object.fromEntries(listed.map(dir => [dir, files.filter(file => file === dir || file.startsWith(`${dir}/`))]))
 }
 
 /** The files a push to the default branch would land, from `source`; null when the remote branch is not known here. */

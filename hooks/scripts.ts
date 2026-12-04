@@ -73,6 +73,13 @@ cp -p "$(git rev-parse --git-path index)" "$idx" 2>/dev/null
 plain=""
 tree=""
 if GIT_INDEX_FILE="$idx" git add -A . >/dev/null 2>&1; then
+# git 2.54 and later leave out of git add a submodule .gitmodules marks ignore = all: each one in the index is set to the commit checked out in it, as earlier git staged it.
+GIT_INDEX_FILE="$idx" git ls-files -s -z 2>/dev/null | while IFS= read -r -d '' entry; do
+  case "$entry" in "160000 "*) ;; *) continue ;; esac
+  sub=$(printf '%s' "$entry" | cut -f2-)
+  head=$(git -C "$sub" rev-parse -q --verify HEAD 2>/dev/null) || continue
+  GIT_INDEX_FILE="$idx" git update-index --cacheinfo "160000,$head,$sub" >/dev/null 2>&1
+done
   plain=$(GIT_INDEX_FILE="$idx" git write-tree 2>/dev/null)
   if [ "$#" -gt 0 ]; then
     git -c core.quotePath=false ls-files -o -i --exclude-standard -- "$@" 2>/dev/null | awk -F/ '{ print NF "\t" $0 }' | sort -s -n -k1,1 | cut -f2- >"$dir/swept"
@@ -196,6 +203,16 @@ git rev-parse --git-dir >/dev/null 2>&1 || exit 3
 git -c core.quotePath=false ls-files -- "$@" 2>/dev/null | head -5000
 `
 
+// What git cannot bring back at or beneath each path a command deletes: its
+// short status, NUL-separated so no path is quoted (review F5), untracked
+// files one by one (ignored ones left out), read by `readUnsaved` in
+// hooks/rules.ts; at most about a megabyte of it.
+export const UNSAVED = `
+# devloop:unsaved
+git rev-parse --git-dir >/dev/null 2>&1 || exit 3
+git status --porcelain=v1 -z --untracked-files=all --no-renames -- "$@" 2>/dev/null | head -c 1000000
+`
+
 // A check run with a scrubbed environment (C1, nanochat note 6; F3): the
 // environment is built from nothing (`env -i`) with only the names given
 // that are shell identifiers and set, so a name that is not an identifier
@@ -222,7 +239,17 @@ export const ADDED_LINES = `
 dir=$(mktemp -d)
 idx="$dir/index"
 cp -p "$(git rev-parse --git-path index)" "$idx" 2>/dev/null
-tree=$(GIT_INDEX_FILE="$idx" git add -A . >/dev/null 2>&1 && GIT_INDEX_FILE="$idx" git write-tree 2>/dev/null)
+tree=""
+if GIT_INDEX_FILE="$idx" git add -A . >/dev/null 2>&1; then
+# git 2.54 and later leave out of git add a submodule .gitmodules marks ignore = all: each one in the index is set to the commit checked out in it, as earlier git staged it.
+GIT_INDEX_FILE="$idx" git ls-files -s -z 2>/dev/null | while IFS= read -r -d '' entry; do
+  case "$entry" in "160000 "*) ;; *) continue ;; esac
+  sub=$(printf '%s' "$entry" | cut -f2-)
+  head=$(git -C "$sub" rev-parse -q --verify HEAD 2>/dev/null) || continue
+  GIT_INDEX_FILE="$idx" git update-index --cacheinfo "160000,$head,$sub" >/dev/null 2>&1
+done
+  tree=$(GIT_INDEX_FILE="$idx" git write-tree 2>/dev/null)
+fi
 rm -rf "$dir"
 [ -n "$tree" ] || exit 3
 git -c core.quotePath=false diff -U0 --no-renames --no-ext-diff --no-textconv --no-color "$1" "$tree"

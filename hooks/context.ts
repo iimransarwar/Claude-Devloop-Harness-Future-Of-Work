@@ -158,6 +158,25 @@ export type BriefFacts = {
   claims?: readonly string[]
   /** The work mode as the status row names it (`Feature "x" · 3/14 tasks`); absent or `Small fix`: a small fix. */
   work?: string
+  /** The date of the last handoff when it is stale (`isHandoffStale`): named, and its tail not repeated. */
+  staleHandoff?: string | null
+}
+
+/** How old a handoff may be and still be repeated in the briefing. */
+export const HANDOFF_FRESH_MS = 3 * 24 * 60 * 60 * 1000
+
+/** When a handoff entry was written, from its `## Handoff <time>` line; NaN when it names none. */
+export const handoffTime = (entry: string): number => Date.parse(/^## Handoff (\S+)/m.exec(entry)?.[1] ?? '')
+
+/**
+ * Whether the last handoff is stale for a session starting cold: written over
+ * three days ago, or before the open change began (it belongs to an earlier
+ * one). An entry with no date to read is not judged stale.
+ */
+export function isHandoffStale(entry: string, now: number, changeStartedAt: number | null): boolean {
+  const written = handoffTime(entry)
+
+  return Number.isFinite(written) && (now - written > HANDOFF_FRESH_MS || (changeStartedAt !== null && written < changeStartedAt))
 }
 
 /** About three hundred tokens at most. */
@@ -174,7 +193,9 @@ export function briefing(facts: BriefFacts): string {
     facts.lastFailure !== null ? `Last failure: ${facts.lastFailure.slice(0, 160)}` : '',
     facts.decisions.length > 0 ? `Findings awaiting a person (not yours to act on): ${list(facts.decisions)}.` : '',
     facts.questions.length > 0 ? `Open questions for a person: ${facts.questions.slice(0, 3).map(one => `${one.id} ${one.question.slice(0, 80)}`).join('; ')}${facts.questions.length > 3 ? '; …' : ''}.` : '',
-    facts.handoffTail.length > 0 ? `The end of the last handoff:\n${facts.handoffTail.join('\n')}` : 'No handoff was written: read the last few commits before you start.',
+    facts.staleHandoff !== undefined && facts.staleHandoff !== null
+      ? `The last handoff (${facts.staleHandoff}) is from before this change or over three days old, so it is not repeated here: /devloop handoff show prints it. Read the last few commits before you start.`
+      : facts.handoffTail.length > 0 ? `The end of the last handoff:\n${facts.handoffTail.join('\n')}` : 'No handoff was written: read the last few commits before you start.',
   ]
   const text = lines.filter(line => line !== '').join('\n')
 

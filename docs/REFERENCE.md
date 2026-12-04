@@ -433,7 +433,10 @@ file only after `--` or when git tracks it); `--no-verify`; forced
 pushes; commands that discard work (`git reset --hard`, `git clean -f`,
 `git checkout -- .`, `git stash drop`, deleting a branch, `rm -rf` of the
 repository or outside it, except beneath `/tmp`, `/var/tmp` and `$TMPDIR`
-when that is not the harness's own state, and a download run as code:
+when that is not the harness's own state, `rm -rf` of a folder in the
+repository that holds files git cannot bring back (untracked and not
+ignored, or changed and not committed: the refusal names them and points at
+`git stash push --include-untracked`), and a download run as code:
 `curl ... | sh`, `bash <(curl ...)`, a download piped into an interpreter
 that reads its program from it), each with a safer command named;
 production actions (`kubectl apply|delete`, `terraform apply|destroy`,
@@ -449,7 +452,9 @@ merge into the default branch. A line that ships must ship alone (rule
 `ship-alone`, no exemption lifts it): a push or pull request beside anything
 but `cd` and plain reads (`git add -A && git commit -m x && git push`) is
 refused, because the gate judges the tree before the line runs. A merge counts
-as shipping only on the default branch (or when the branch cannot be told);
+as shipping only on the default branch (or when the branch cannot be told),
+and not when it only fast-forwards it to its own upstream (`git merge
+--ff-only origin/main` on main: no merge commit, nothing new lands);
 anywhere else it is a write, so `git merge wip && git push` is refused while
 `git fetch origin && git merge origin/main` on a feature branch is not. Beside
 a push, git counts as a read only in its reading forms (`git remote -v`, not
@@ -727,8 +732,9 @@ The harness's own text sits in the cached part and never changes during a
 session; what changes goes in the short note at the end.
 
 - **Cold start.** The first prompt of a session (or after `/clear`) with a
-  change open carries a short briefing: the end of the last handoff, the
-  phase, ready and failing features, the last failure, findings awaiting
+  change open carries a short briefing: the end of the last handoff (one
+  written before the change began, or over three days old, is named by its
+  date and not repeated), the phase, ready and failing features, the last failure, findings awaiting
   you, open questions. A briefing that does not fit the budget comes with a
   later prompt; one larger than the whole budget is sent cut, pointing at
   `devloop_status`.

@@ -15,7 +15,7 @@ import { FRESH } from './fresh'
 import { approvalsFor, approvers, tierWithBlast } from './gate'
 import { digest } from './output'
 import {
-  LINK_BUDGET, WRITE_LINK_BUDGET, budgetRefusals, followedPlaces, harnessStateReason, isHarnessState, isOnDefault, isPushToDefault, isSecretPlace, judgeCommandAll, judgeWrite, matchesAny,
+  LINK_BUDGET, WRITE_LINK_BUDGET, budgetRefusals, followedPlaces, harnessStateReason, isHarnessState, isPushToDefault, landsOnDefault, isSecretPlace, judgeCommandAll, judgeWrite, matchesAny,
   namedPlacesByReading, place, pushesOtherBranch, PUSH_ADVICE, shipsOf, whereOf, writtenPathsByReading,
 } from './rules'
 import type { Placed, Refusal, ShipIntent, Verdict, Where } from './rules'
@@ -301,7 +301,7 @@ export function namesDefaultSecret(tool: string, input: Readonly<Record<string, 
 
 /** What a line ships, a merge counted only where it ships (on, or possibly on, the default branch). */
 export const shippingOf = (text: string, branch: string | null, defaultBranch: string): ShipIntent[] =>
-  shipsOf(text).filter(one => one.kind !== 'merge' || isOnDefault(one, branch, defaultBranch))
+  shipsOf(text).filter(one => landsOnDefault(one, branch, defaultBranch))
 
 /**
  * The shipping rules decided before the gate (the module's `judgeShipping`

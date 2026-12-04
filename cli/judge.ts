@@ -11,9 +11,9 @@ import type { Config } from '../hooks/config'
 import { judgeCall, pushesToDefault, shipRules, shippingOf, statelessLoop } from '../hooks/enforce'
 import type { Call } from '../hooks/enforce'
 import { tierWithBlast } from '../hooks/gate'
-import { globParts, isHeldBy, liftOf, shipLookups, repoSlug, strictest, writtenPaths } from '../hooks/rules'
+import { globParts, isHeldBy, liftOf, mayRemoveTree, shipLookups, repoSlug, strictest, writtenPaths } from '../hooks/rules'
 import type { Refusal, Where } from '../hooks/rules'
-import { currentBranch, filesUnder, globsFor, pushRange, readText, realOf, remoteSlug, snapshot, tasksFacts } from './io'
+import { currentBranch, filesUnder, globsFor, pushRange, readText, realOf, remoteSlug, snapshot, tasksFacts, unsavedUnder } from './io'
 
 export type Judged = {
   /** The strictest refusal, or null. */
@@ -56,7 +56,10 @@ function shellWhere(text: string, base: Where, root: string, isOptedIn: boolean)
   const branch = ships.hasMerge || ships.isShip ? currentBranch(root) : null
   const remote = ships.hasRepoFlag ? remoteSlug(root, repoSlug) : null
 
-  return { ...where, filesUnder: isOptedIn ? filesUnder(root, dirs) : {}, folders, branch, remote }
+  // What `rm -rf` of a folder in the repository would lose that git cannot bring back: listed only for a line that may remove one.
+  const unsaved = isOptedIn && mayRemoveTree(text) ? unsavedUnder(root, dirs) : {}
+
+  return { ...where, filesUnder: isOptedIn ? filesUnder(root, dirs) : {}, unsaved, folders, branch, remote }
 }
 
 /**

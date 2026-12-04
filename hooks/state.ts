@@ -16,7 +16,7 @@ import { decidePolicy } from './inforce'
 import type { InForce } from './inforce'
 import type { CheckEnv, Config, Profile, Step } from './config'
 import {
-  BASE_POLICY, CARRY_DIFF, CURRENT_BRANCH, FIND_BASE, MAIN_ROOT, REMOTE_URL, LS_FILES, NO_SNAPSHOT, PUSH_RANGE, SNAPSHOT, checkArgv, readCarryDiff, readSnapshot, sweepSpecsOf,
+  BASE_POLICY, CARRY_DIFF, CURRENT_BRANCH, FIND_BASE, MAIN_ROOT, REMOTE_URL, LS_FILES, NO_SNAPSHOT, PUSH_RANGE, SNAPSHOT, UNSAVED, checkArgv, readCarryDiff, readSnapshot, sweepSpecsOf,
 } from './scripts'
 import { isTaskStateOnly, isVersion2, TASKS_OFF } from './tasks'
 import type { TasksFacts } from './tasks'
@@ -34,7 +34,7 @@ import { coveredKey, isCoveredPass, orderSteps } from './limits'
 import { classify, digest, distill, fingerprint } from './output'
 import { failedTestsIn, failedTestsInReports, failuresText, splitReports, stampOf, TEST_REPORTS } from './failures'
 import type { Outcome } from './output'
-import { GLOB_ROUNDS, globsAnswered, globsWanted, isCredentialName, isFlakeSuspect, judgeCheck, lintChecks, matchesAny, patternsOf, physicalPath, repoSlug, stepsFor, whereOf, writtenPaths } from './rules'
+import { GLOB_ROUNDS, globsAnswered, globsWanted, isCredentialName, isFlakeSuspect, judgeCheck, lintChecks, matchesAny, patternsOf, physicalPath, readUnsaved, repoSlug, stepsFor, whereOf, writtenPaths } from './rules'
 import type { Placed, Refusal, Where } from './rules'
 import { expandAll, expandGlobReviewed } from './glob'
 import type { Listing } from './glob'
@@ -877,12 +877,41 @@ export async function filesUnder($: Engine, at: Place, dirs: readonly string[]):
   return Object.fromEntries(dirs.map(dir => [dir, files.filter(file => dir === '' || file === dir || file.startsWith(`${dir}/`))]))
 }
 
+/**
+ * The files at or beneath each path a command deletes that git cannot bring
+ * back (`readUnsaved`), for `rm -rf`; empty (every path unlisted) when git
+ * cannot say, so the rule judges as it did without them.
+ */
+export async function unsavedUnder($: Engine, at: Place, dirs: readonly string[]): Promise<Record<string, string[]>> {
+  const listed = dirs.filter(dir => dir !== '')
+  if (listed.length === 0) {
+    return {}
+  }
+  const ran = await git($, at, UNSAVED, listed)
+  if (ran === null || ran.code !== 0) {
+    return {}
+  }
+  const files = readUnsaved(ran.out)
+
+  return Object.fromEntries(listed.map(dir => [dir, files.filter(file => file === dir || file.startsWith(`${dir}/`))]))
+}
+
 const REVIEW_DIFF = `
 # devloop:review-diff
 dir=$(mktemp -d)
 idx="$dir/index"
 cp -p "$(git rev-parse --git-path index)" "$idx" 2>/dev/null
-tree=$(GIT_INDEX_FILE="$idx" git add -A . >/dev/null 2>&1 && GIT_INDEX_FILE="$idx" git write-tree 2>/dev/null)
+tree=""
+if GIT_INDEX_FILE="$idx" git add -A . >/dev/null 2>&1; then
+# git 2.54 and later leave out of git add a submodule .gitmodules marks ignore = all: each one in the index is set to the commit checked out in it, as earlier git staged it.
+GIT_INDEX_FILE="$idx" git ls-files -s -z 2>/dev/null | while IFS= read -r -d '' entry; do
+  case "$entry" in "160000 "*) ;; *) continue ;; esac
+  sub=$(printf '%s' "$entry" | cut -f2-)
+  head=$(git -C "$sub" rev-parse -q --verify HEAD 2>/dev/null) || continue
+  GIT_INDEX_FILE="$idx" git update-index --cacheinfo "160000,$head,$sub" >/dev/null 2>&1
+done
+  tree=$(GIT_INDEX_FILE="$idx" git write-tree 2>/dev/null)
+fi
 rm -rf "$dir"
 mkdir -p "$(dirname "$2")"
 git -c core.quotePath=false diff --no-renames --no-ext-diff --no-textconv "$1" "$tree" >"$2"
