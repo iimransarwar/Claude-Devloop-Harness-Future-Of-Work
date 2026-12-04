@@ -404,7 +404,11 @@ Every `Read`, `Edit`, `Write`, `NotebookEdit`, `Grep`, `Glob`, `Bash`
 (background too) and `Monitor` call is judged. For a file path, in order:
 
 1. a secret file is refused, in every mode, for reads too, wherever it is
-   (`~` expanded, links followed, case folded);
+   (`~` expanded, links followed, case folded). A repository reached
+   through a link (on macOS, any folder under `/var` or `/tmp`, which lead
+   to `/private/var` and `/private/tmp`) is judged under both spellings of
+   its root, and a path not there yet is followed from the nearest folder
+   above it that is;
 2. a path you exempted with `/devloop allow` is allowed for one turn (the
    turn running when you granted it, or else the next one);
 3. the active spec folder is open while the spec is written, locked after;

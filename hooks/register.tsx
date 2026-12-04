@@ -74,7 +74,7 @@ import type { TasksFacts } from './tasks'
 import {
   abandonStale, activityOf, addOpenQuestion, runningOf, brief, bump, cacheOf, recordLesson, checkReviewDiff, currentBranch, envFor, factsOf, filesUnder, forget, git, heldMainRoot, heldPolicy, coverageNow, locate, look, loopOf, markError,
   metrics, modeInForce, modeOf, note, outputPath, policyInForce, questionsOf, readFeatures, record, refresh, remoteOf, restore, runFeatures, save, saveCache, sectionOf,
-  setActivity, setSection, settingsDraftOf, snapshot, snapshotInForce, setTab, stateDirOf, stateRootOf, tabOf, tasksFactsOf, updateSettingsDraft, verifyNow, withGlobs, withSnapshot, placesOf, judgeFeatureCheck,
+  setActivity, setSection, settingsDraftOf, snapshot, snapshotInForce, setTab, stateDirOf, stateRootOf, realRootOf, tabOf, tasksFactsOf, updateSettingsDraft, verifyNow, withGlobs, withSnapshot, placesOf, judgeFeatureCheck,
 } from './state'
 import type { Engine, Place } from './state'
 import { fixAdvice, RULES } from './templates'
@@ -480,19 +480,29 @@ async function realOf($: Engine, path: Placed, where: Where): Promise<Placed[]> 
 }
 
 /**
- * Where one place leads once its links are followed; a file that is not
- * there, or whose own look fails, by its folder (as the command line's
- * `realpathSync` falls back to it); null when neither can be told.
+ * Where one place leads once its links are followed; a path that is not
+ * there, or whose own look fails, by the nearest folder above it that is,
+ * its links followed, and the rest as written (as the command line's reader
+ * does: a link to the repository's folder may sit anywhere above); null when
+ * none can be told.
  */
 async function realPathOf($: Engine, abs: string): Promise<string | null> {
-  const own = await $.fs.stat(abs, { resolve: true }).catch(() => undefined)
-  if (own !== undefined) {
-    return own.realPath ?? null
-  }
-  const cut = abs.lastIndexOf('/')
-  const folder = await $.fs.stat(cut <= 0 ? '/' : abs.slice(0, cut), { resolve: true }).catch(() => null)
+  let at = abs
+  let rest = ''
+  for (;;) {
+    const found = await $.fs.stat(at === '' ? '/' : at, { resolve: true }).catch(() => undefined)
+    if (found !== undefined) {
+      const real = found.realPath ?? null
 
-  return folder?.realPath === undefined ? null : `${folder.realPath.replace(/\/$/, '')}/${abs.slice(cut + 1)}`
+      return real === null || rest === '' ? real : `${real.replace(/\/$/, '')}/${rest}`
+    }
+    if (at === '' || at === '/') {
+      return null
+    }
+    const cut = at.lastIndexOf('/')
+    rest = rest === '' ? at.slice(cut + 1) : `${at.slice(cut + 1)}/${rest}`
+    at = at.slice(0, Math.max(0, cut))
+  }
 }
 
 /**
@@ -1385,7 +1395,7 @@ export const register: Register = on => {
       const env = await envFor($)
       // The spec library (DESIGN 4.18) is the harness's to write, wherever a person put it (as its state is, where opted in).
       const library = isOptedIn ? await librarySpellings($).catch(() => [] as string[]) : []
-      let where = whereOf(at.root, cwd, { home, tmp, stateRoot, sandbox: evalDir, env, library, ...(tasks === null ? {} : { tasks }) })
+      let where = whereOf(at.root, cwd, { home, tmp, stateRoot, sandbox: evalDir, env, library, ...(tasks === null ? {} : { tasks }), ...(await realRootOf($, at.root)) })
       // Any judged call of a session that holds claims renews them, at most once a minute (D2).
       if (isOptedIn && e.agentId === undefined) {
         await renewClaims($, at, cfg).catch(() => undefined)
@@ -1860,7 +1870,7 @@ export const register: Register = on => {
       const cwd = await $.session.cwd().catch(() => at.root)
       const home = (await $.env.get('HOME').catch(() => undefined)) ?? null
       const tmp = (await $.env.get('TMPDIR').catch(() => undefined)) || null
-      const where = whereOf(at.root, cwd, { home, tmp, env: await envFor($) })
+      const where = whereOf(at.root, cwd, { home, tmp, env: await envFor($), ...(await realRootOf($, at.root)) })
       const library = await librarySpellings($).catch(() => [] as string[])
       const input = (typeof e.input === 'object' && e.input !== null ? e.input : {}) as Record<string, unknown>
       // Every path the call names, resolved as the call guard resolves it (R6, R10): an answer rests on where it really lands.

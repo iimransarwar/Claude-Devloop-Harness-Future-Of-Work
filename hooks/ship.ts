@@ -14,7 +14,7 @@ import { runRegressions } from './regress'
 import { COMMON_DIRS, otherRepositories, readCommonDirs } from './scripts'
 import { startReview } from './review'
 import { notePassing } from './rounds'
-import { factsOf, git, loopOf, pushRange, refresh, runFeatures, save, snapshotInForce, verifyNow, withSnapshot } from './state'
+import { factsOf, git, loopOf, pushRange, realRootOf, refresh, runFeatures, save, snapshotInForce, verifyNow, withSnapshot } from './state'
 import type { Engine, Place } from './state'
 
 export type Proven = {
@@ -188,7 +188,7 @@ export async function shipsFromHere($: Engine, at: Place, text: string): Promise
   }
   const cwd = await $.session.cwd().catch(() => at.cwd)
   const home = (await $.env.get('HOME').catch(() => undefined)) ?? null
-  const where = whereOf(at.root, cwd, { home })
+  const where = whereOf(at.root, cwd, { home, ...(await realRootOf($, at.root)) })
   const folders = [...new Set(shipsAt(text, where).flatMap(one => (one.folder === null ? [] : [one.folder])))]
   const elsewhere = await foldersElsewhere($, at, folders)
 

@@ -574,6 +574,17 @@ export async function stateRootOf($: Engine): Promise<string> {
   return dataFolder ?? '/tmp/devloop-state'
 }
 
+/**
+ * The root's real place for `Where` (`realRoot`), once its links are
+ * followed, where that differs from the root as spelled; nothing where it is
+ * the same or cannot be told.
+ */
+export async function realRootOf($: Engine, root: string): Promise<{ realRoot?: string }> {
+  const real = (await $.fs.stat(root, { resolve: true }).catch(() => undefined))?.realPath
+
+  return real === undefined || real === null || real.replace(/\/+$/, '') === root.replace(/\/+$/, '') ? {} : { realRoot: real.replace(/\/+$/, '') }
+}
+
 /** This repository's folder within the harness's state, keyed by its root. */
 export async function stateDirOf($: Engine, root: string): Promise<string> {
   return `${await stateRootOf($)}/repos/${digest(root)}`
@@ -1452,7 +1463,7 @@ export type RefusedCheck = { id: string; check: string; refusal: Refusal }
 export async function judgeFeatureCheck($: Engine, at: Place, cfg: Config, loop: Loop, check: string): Promise<Refusal | null> {
   const home = (await $.env.get('HOME').catch(() => undefined)) ?? null
   const tmp = (await $.env.get('TMPDIR').catch(() => undefined)) || null
-  const base = whereOf(at.root, at.root, { home, tmp, stateRoot: await stateRootOf($), env: await envFor($) })
+  const base = whereOf(at.root, at.root, { home, tmp, stateRoot: await stateRootOf($), env: await envFor($), ...(await realRootOf($, at.root)) })
   const where = await withGlobs($, check, base)
   const dirs = [...new Set(writtenPaths(check, where).map(one => one.rel).filter((rel): rel is string => rel !== null && rel !== '' && !/[*?[]/.test(rel)))].slice(0, 8)
 

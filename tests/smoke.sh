@@ -347,7 +347,7 @@ seen=$(env 'npm_config_//registry.example/:_authToken=sekrit' 'a.b-token=sekrit2
 echo "$seen" | grep -q 'sekrit' && fail "names that are not identifiers do not reach the check" || pass "names that are not identifiers do not reach the check"
 echo "$seen" | grep -q 'BASH_FUNC' && fail "an exported function does not reach the check" || pass "an exported function does not reach the check"
 echo "$seen" | grep -q 'leaked\|is a function' && fail "the exported function cannot be called" || pass "the exported function cannot be called"
-expect "only the allowed names are in the check's environment" "$(env -i PATH="$PATH" KEEP=1 DROP=2 bash -c "$(cat "$work/scrubbed.sh")" devloop 'env | cut -d= -f1 | grep -v "^_$\|^PWD$\|^SHLVL$" | sort | tr "\n" " "' PATH KEEP)" "KEEP PATH "
+expect "only the allowed names are in the check's environment" "$(env -i PATH="$PATH" KEEP=1 DROP=2 bash -c "$(cat "$work/scrubbed.sh")" devloop 'env | cut -d= -f1 | grep -Ev "^(_|PWD|SHLVL)$" | sort | tr "\n" " "' PATH KEEP)" "KEEP PATH "
 unset -f leak
 
 # 23. C2: an eval's sandbox, a worktree or a fresh clone of HEAD; reset restores the seed; a patch applies; a file is removed; it is dropped.

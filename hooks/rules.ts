@@ -149,6 +149,13 @@ export type Placed = {
 /** Where the judge's paths start, and the facts the hook gathered for it. */
 export type Where = {
   root: string
+  /**
+   * The root's real place once its links are followed, where the reader
+   * could tell and it differs from `root` (macOS: `/var` and `/tmp` lead to
+   * `/private/var` and `/private/tmp`). A path the file system gives by its
+   * real spelling, a link followed or a `cd -P`, is the repository's too.
+   */
+  realRoot?: string
   cwd: string
   home: string | null
   /** `$TMPDIR` as the environment sets it, or null. */
@@ -262,6 +269,21 @@ const unionPlaces = (places: readonly Placed[]): Placed[] => unionBy(places, one
 export const whereOf = (root: string, cwd = root, more: Partial<Where> = {}): Where =>
   ({ root, cwd, home: null, tmp: null, stateRoot: null, filesUnder: {}, folders: {}, savedOutput: () => null, branch: null, sandbox: null, ...more })
 
+/** The roots a path may lie under: the root as spelled, and its real place where that differs. */
+const rootsOf = (where: Where): string[] => [where.root, ...(where.realRoot === undefined || normalize(where.realRoot) === normalize(where.root) ? [] : [where.realRoot])]
+
+/** A path's place in the repository, under the root as spelled or its real place; null outside both. */
+function inRepository(abs: string, where: Where): string | null {
+  for (const root of rootsOf(where)) {
+    const rel = relative(root, root, abs)
+    if (rel !== null) {
+      return rel
+    }
+  }
+
+  return null
+}
+
 /** Places one path as a call spells it, relative to `cwd` (null: a `cd` that could not be followed). */
 export function place(spelled: string, cwd: string | null, where: Where): Placed {
   let abs: string | null = null
@@ -277,7 +299,7 @@ export function place(spelled: string, cwd: string | null, where: Where): Placed
   const joined = abs === null ? null : spelled.startsWith('/') ? spelled : spelled.startsWith('~') ? `${where.home ?? ''}${spelled.slice(1)}` : `${cwd !== null && cwd.startsWith('/') ? cwd : `${where.cwd}/${cwd ?? ''}`}/${spelled}`
   const raw = joined !== null && /(?:^|\/)(?!\.\.?(?:\/|$))[^/]+\/(?:\.?\/)*\.\.(?:\/|$)/.test(joined) ? joined : undefined
 
-  return { spelled, abs, rel: abs === null ? null : relative(where.root, where.root, abs), ...(raw === undefined ? {} : { raw }) }
+  return { spelled, abs, rel: abs === null ? null : inRepository(abs, where), ...(raw === undefined ? {} : { raw }) }
 }
 
 /**
@@ -771,7 +793,7 @@ function isTemporary(abs: string, isGlob: boolean, where: Where): boolean {
   if (!roots.some(one => path.startsWith(`${one}/`))) {
     return false
   }
-  const kept = [where.stateRoot, normalize(where.root), ...(where.library ?? [])].filter((one): one is string => one !== null)
+  const kept = [where.stateRoot, ...rootsOf(where).map(normalize), ...(where.library ?? [])].filter((one): one is string => one !== null)
   const pattern = isGlob ? compile(path.replace(/^\//, '')) : null
 
   return !kept.some(one => {
@@ -2104,7 +2126,7 @@ function guardedFolders(cfg: Config): Guarded[] {
  * protected one in the repository too (`.git/hooks`, `.claude/hooks`).
  */
 const concreteOf = (one: Guarded, where: Where): string[] =>
-  [...(!one.isAnywhere || one.rule === 'protected' ? [normalize(`${where.root}/${one.folder}`)] : []), ...(one.isAnywhere && where.home !== null ? [normalize(`${where.home}/${one.folder}`)] : [])]
+  [...(!one.isAnywhere || one.rule === 'protected' ? rootsOf(where).map(root => normalize(`${root}/${one.folder}`)) : []), ...(one.isAnywhere && where.home !== null ? [normalize(`${where.home}/${one.folder}`)] : [])]
 
 /**
  * Whether a shell command's write reaches a protected or secret pattern's
