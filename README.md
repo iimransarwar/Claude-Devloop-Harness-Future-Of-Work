@@ -61,6 +61,35 @@ leaves the merge to you.
 - **Checks before it answers.** Ask a question about the state of things and
   the agent is pushed to look at the source, not answer from memory.
 
+## devloop or Claude Code alone?
+
+devloop does not make Claude Code use fewer tokens: it adds a little, and
+keeps it cheap. Its fixed rules (about 1,100 tokens) are the same text every
+session, so the prompt cache serves them, and the note beside each prompt
+says only what changed (about 420 tokens in a measured session, capped near
+600). The heavy work stays out of your conversation: a failing check comes
+back cut to about 1,000 tokens with its failing tests named, slow suites run
+on your machine with no model tokens, and the review reads the change in its
+own context. What that buys is a change tested and read by a second agent
+before you see it.
+
+| | Claude Code alone | With devloop |
+| --- | --- | --- |
+| Tests | When the agent or you think of it | Every time the agent stops after changing files; a failure comes back cut to about 1,000 tokens, its failing tests named |
+| Slow suites | The agent waits on them, or skips them | Run in the background on your machine, no model tokens; only shipping waits |
+| Review | On request, often by the agent that wrote the code | Once per change, by a fresh read-only agent in its own context; in one session, 2 of 4 reviews found a real bug the author missed |
+| What it may touch | What your permission settings allow | Secrets, locked tests, your policy and destructive commands are also refused in code, with a safer command named |
+| A stuck agent | Retries until you stop it | Stops after 2 fix rounds or 2 review rounds, and tells you |
+| Tokens added | None | About 1,100 tokens of fixed rules, served from cache, and about 420 per prompt |
+| Prompt cache | Claude Code caches the conversation | The same: devloop's text never changes mid-session (99% of input read from cache in one session) |
+| A new session | Resume the whole conversation, or start blank | A briefing of at most about 300 tokens: where the change stands, what failed, what needs you |
+| Speed | Nothing added | About 0.1 to 0.16 s per tool call; a stop waits for the fast checks |
+
+The measured figures come from one real session of devloop's own
+development, judged separately by Opus, Fable and Sonnet reviewers. Whether
+devloop costs less per finished change than Claude Code alone has not been
+measured: that takes the same tasks run with and without it.
+
 ## Requirements
 
 | You need | For |

@@ -825,7 +825,7 @@ reach the check, and the shell reads no profile or rc file.
 | `devloop_release` | Gives up this session's claim on a feature (`feature`), so another session may take it. |
 | `devloop_library` | Searches your [spec library](#the-spec-library) (`query`, `limit?`: 5 by default, at most 10), changing nothing: the entries holding the most of the query's words, each with its folder, project, name, kind, intent, outcome and acceptance criteria. |
 
-All nine are registered when the plugin loads, with the same descriptions in
+All twelve are registered when the plugin loads, with the same descriptions in
 every session, and deferred behind tool search.
 
 ## Commands
