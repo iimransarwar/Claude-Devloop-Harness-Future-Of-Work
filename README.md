@@ -61,34 +61,41 @@ leaves the merge to you.
 - **Checks before it answers.** Ask a question about the state of things and
   the agent is pushed to look at the source, not answer from memory.
 
-## devloop or Claude Code alone?
-
-devloop does not make Claude Code use fewer tokens: it adds a little, and
-keeps it cheap. Its fixed rules (about 1,100 tokens) are the same text every
-session, so the prompt cache serves them, and the note beside each prompt
-says only what changed (about 420 tokens in a measured session, capped near
-600). The heavy work stays out of your conversation: a failing check comes
-back cut to about 1,000 tokens with its failing tests named, slow suites run
-on your machine with no model tokens, and the review reads the change in its
-own context. What that buys is a change tested and read by a second agent
-before you see it.
+## Why install it: devloop vs Claude Code alone
 
 | | Claude Code alone | With devloop |
 | --- | --- | --- |
-| Tests | When the agent or you think of it | Every time the agent stops after changing files; a failure comes back cut to about 1,000 tokens, its failing tests named |
-| Slow suites | The agent waits on them, or skips them | Run in the background on your machine, no model tokens; only shipping waits |
-| Review | On request, often by the agent that wrote the code | Once per change, by a fresh read-only agent in its own context; in one session, 2 of 4 reviews found a real bug the author missed |
-| What it may touch | What your permission settings allow | Secrets, locked tests, your policy and destructive commands are also refused in code, with a safer command named |
-| A stuck agent | Retries until you stop it | Stops after 2 fix rounds or 2 review rounds, and tells you |
-| Tokens added | None | About 1,100 tokens of fixed rules, served from cache, and about 420 per prompt |
-| Prompt cache | Claude Code caches the conversation | The same: devloop's text never changes mid-session (99% of input read from cache in one session) |
-| A new session | Resume the whole conversation, or start blank | A briefing of at most about 300 tokens: where the change stands, what failed, what needs you |
-| Speed | Nothing added | About 0.1 to 0.16 s per tool call; a stop waits for the fast checks |
+| **Done means tested** | Claude says "done" and you find out later | Your tests run every time it stops; a failure goes straight back with the failing tests named |
+| **A second pair of eyes** | Claude reviews its own work, if you ask | A separate read-only reviewer, which never saw the conversation, reads every change before it ships |
+| **Guardrails that hold** | Only your permission prompts stand in the way | Secret files, work git cannot bring back, force-pushes and production commands are refused in code, with a safer command named |
+| **You decide what ships** | It can push whatever you approve | It pushes a branch and opens a pull request; nothing lands until the checks and the review pass, and merging is yours |
+| **The rules can't be loosened by the work** | Instructions live in the chat and can drift | The policy is read from your default branch, so a change cannot relax its own rules |
+| **Bigger work follows a plan** | Claude can quietly change a test until it passes | You approve a spec; its tests lock, and a feature counts only when its own check passes |
+| **Finished features stay finished** | A later change can break one unnoticed | Every approved feature's check keeps running whenever a later change ships |
+| **The right checks for the work** | One way of working for everything | A bug fix must first reproduce the bug in a test; a refactor locks the tests; a migration needs a rollback; an experiment never ships to the default branch |
+| **Risky files get a harder look** | Every change is treated the same | Risky paths raise the change's tier, and specialist reviewers you name (security on auth code, say) join the review |
+| **Secrets stay out of pushes** | Whatever is in the diff goes | Added lines are scanned for credentials before a push, and commands that reach hosts you have not listed are refused |
+| **It stops when stuck** | It keeps trying until you notice | 2 tries at a failing check, 2 review rounds, and a full stop after 6 failures on the branch until you say continue |
+| **It asks instead of guessing** | Guesses about the code or your intent | Questions of fact send it to the source; questions only you can settle are recorded for you, and the work goes on |
+| **You can see what's happening** | Scrolling the chat | A panel with each check running live, the review and the gate, and one click to re-run checks or start a review |
+| **It picks up where it left off** | A new session starts cold | A new session gets a short briefing; when the context fills, the agent writes a handoff first |
+| **It gets better at your project** | The same mistakes, every session | Repeated failures become proposed rules that run on trial first, and you keep the ones that earn it; finished specs are saved for reuse |
+| **It works outside the chat too** | Nothing checks a push made by hand | An optional pre-push git hook and CI run the same gate |
+| **See what the cache saves you** (optional cache-guard) | Nothing shows what caching saved or what a miss cost | A status line shows this session's cost with and without the cache, and reports name each cache miss, its cause and its cost |
+| **No surprise full-price rebuilds** (optional cache-guard) | A model switch or a `/compact` on a big, cold session quietly re-reads it all at full price | It warns before the moves that throw a warm cache away, and can keep the cache warm while you step away |
+| **No running out mid-task** (optional cache-guard) | You find out when the usage limit hits | A pace forecast says when your 5-hour limit will run out, early enough to `/compact` or write a handoff first |
 
-The measured figures come from one real session of devloop's own
-development, judged separately by Opus, Fable and Sonnet reviewers. Whether
-devloop costs less per finished change than Claude Code alone has not been
-measured: that takes the same tasks run with and without it.
+**Seen while building devloop with devloop:**
+- The reviewer caught 2 real bugs its author had missed: a call site left out of a fix, and file names with spaces slipping past the `rm -rf` guard.
+- It refused the author's own write to a `.env` file.
+- Driven by a real agent in a throwaway repository, it refused a secret read, `rm -rf .`, a push to `main`, and a branch push while the checks failed, and handed a failing check back at the stop.
+
+The guards are a strong tripwire, not a sandbox: [what it cannot do](docs/RESIDUAL-RISK.md)
+lists what they do not catch.
+
+**When it is not worth it:** quick questions, throwaway scripts, or folders
+that are not git repositories. There devloop only adds setup, waits at
+stops and reviews.
 
 ## Requirements
 
