@@ -8,7 +8,7 @@ import { cacheReport, EMPTY_CACHE } from './cache'
 import { CHECK_ENV_BASE, DEFAULTS as FRESH_CFG } from './config'
 import type { Config, Step } from './config'
 import { groundingMode } from './grounding'
-import { appendEntry, attributionReport, closeQuestion, handoffEntry, handoffEntries, questionsReport, tailLines } from './context'
+import { appendEntry, attributionReport, closeQuestion, handoffEntry, handoffEntries, handoffTime, isHandoffStale, questionsReport, tailLines } from './context'
 import type { BriefFacts, HandoffInput } from './context'
 import { testHashesOf } from './evidence'
 import { approvalsFor, approvers, featureCounts, gate, isCapSpent, isShippable, isStallSpent, tierFor } from './gate'
@@ -922,9 +922,14 @@ export async function briefFacts($: Engine, at: Place, loop: Loop): Promise<Brie
   const session = seatOfPlace(at)
   const now = await $.clock.now()
   const claims = loop.phase === 'build' && loop.spec !== null ? await claimsOf($, at).catch(() => ({})) : {}
+  // A handoff from before this change began, or over three days old, belongs to earlier work: named by its date, not repeated.
+  const handoff = await handoffText($, at.root)
+  const last = handoffEntries(handoff).at(-1) ?? ''
+  const isStale = isHandoffStale(last, now, loop.tally.startedAt)
 
   return {
-    handoffTail: tailLines(await handoffText($, at.root), 6),
+    handoffTail: isStale ? [] : tailLines(handoff, 6),
+    staleHandoff: isStale ? new Date(handoffTime(last)).toISOString().slice(0, 10) : null,
     phase: loop.phase,
     spec: loop.spec,
     ready: loop.phase === 'build' ? readyFor(loop, claims, session, now) : [],

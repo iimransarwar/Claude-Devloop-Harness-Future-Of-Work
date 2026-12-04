@@ -61,7 +61,7 @@ import {
   SETTINGS_FOOTER, SETTINGS_LABEL, SETTINGS_OPEN, SETTINGS_PANE, absentOf, changeTests, closeSettings, installGuard, isSettings, openedWithOf, pickSetting, pythonMissing, removeGuard, saveSettings, settingsCommand, unreadableOf,
 } from './settingspane'
 import {
-  LINK_BUDGET, WRITE_LINK_BUDGET, budgetRefusals, closesReview, followedPlaces, callKind, filteredCheck, globParts, libraryMayRead, reviewerMayRun, reviewerPlaces, harnessStateReason, instructionGlobs, isAlwaysHeld, isHarnessState, isHeldBy, isOnDefault, isReviewerCommand, isSecretPlace, judgeCommandAll, judgeWrite, liftClause, matches,
+  LINK_BUDGET, WRITE_LINK_BUDGET, budgetRefusals, closesReview, followedPlaces, callKind, filteredCheck, globParts, libraryMayRead, reviewerMayRun, reviewerPlaces, harnessStateReason, instructionGlobs, isAlwaysHeld, isHarnessState, isHeldBy, isReviewerCommand, landsOnDefault, mayRemoveTree, isSecretPlace, judgeCommandAll, judgeWrite, liftClause, matches,
   matchesAny, maybeWrittenByReading, namedPlacesByReading, NEVER_LIFTED, place, relative, shipLookups, shipsOf, strictest, whereOf, writtenPaths, writtenPathsByReading, writesOpenPath,
 } from './rules'
 import type { Placed, Refusal, Where } from './rules'
@@ -72,7 +72,7 @@ import { missingDeps } from './spec'
 import { finishesTask, isTaskStatePath, sessionCheckProblems, tasksEditRefusalOf, writesTaskState } from './tasks'
 import type { TasksFacts } from './tasks'
 import {
-  abandonStale, activityOf, addOpenQuestion, runningOf, brief, bump, cacheOf, recordLesson, checkReviewDiff, currentBranch, envFor, factsOf, filesUnder, forget, git, heldMainRoot, heldPolicy, coverageNow, locate, look, loopOf, markError,
+  abandonStale, activityOf, addOpenQuestion, runningOf, brief, bump, cacheOf, recordLesson, checkReviewDiff, currentBranch, envFor, factsOf, filesUnder, unsavedUnder, forget, git, heldMainRoot, heldPolicy, coverageNow, locate, look, loopOf, markError,
   metrics, modeInForce, modeOf, note, outputPath, policyInForce, questionsOf, readFeatures, record, refresh, remoteOf, restore, runFeatures, save, saveCache, sectionOf,
   setActivity, setSection, settingsDraftOf, snapshot, snapshotInForce, setTab, stateDirOf, stateRootOf, realRootOf, tabOf, tasksFactsOf, updateSettingsDraft, verifyNow, withGlobs, withSnapshot, placesOf, judgeFeatureCheck,
 } from './state'
@@ -1002,7 +1002,7 @@ async function checkShipped($: Engine, at: Place, text: string, actor: Actor, is
   const { snap, policy } = found
   const judging = policy.cfg
   // What it shipped from this repository: a push from another repository's folder is not this gate's (0.11.4).
-  const shipped = (await shipsFromHere($, at, text)).filter(one => one.kind !== 'merge' || isOnDefault(one, snap.branch, judging.defaultBranch))
+  const shipped = (await shipsFromHere($, at, text)).filter(one => landsOnDefault(one, snap.branch, judging.defaultBranch))
   if (shipped.length === 0) {
     return null
   }
@@ -1596,7 +1596,9 @@ export const register: Register = on => {
         const branch = isOptedIn && lookups.hasMerge ? await currentBranch($, at) : null
         // A `gh` ship that names a repository is judged against this one's remote (D1).
         const remote = isOptedIn && lookups.hasRepoFlag ? await remoteOf($, at) : null
-        where = { ...where, filesUnder: isOptedIn ? await filesUnder($, at, dirs) : {}, folders, savedOutput: run => (isSaved && run === filtered ? saved : null), branch, remote }
+        // What `rm -rf` of a folder in the repository would lose that git cannot bring back: listed only for a line that may remove one.
+        const unsaved = isOptedIn && mayRemoveTree(text) ? await unsavedUnder($, at, dirs) : {}
+        where = { ...where, filesUnder: isOptedIn ? await filesUnder($, at, dirs) : {}, unsaved, folders, savedOutput: run => (isSaved && run === filtered ? saved : null), branch, remote }
         // A line that would finish a task (D2): devloop's gate decides, proven on the tree as it stands.
         if (isOptedIn && tasks !== null && tasks.isOn && finishesTask(text)) {
           where = { ...where, tasks: await finishFacts($, at, cfg).catch(() => ({ ...tasks, canFinish: null })) }

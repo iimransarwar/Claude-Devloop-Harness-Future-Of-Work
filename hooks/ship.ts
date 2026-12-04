@@ -7,7 +7,7 @@ import type { Config } from './config'
 import { pushesToDefault, pushSends, shipRules } from './enforce'
 import { gate, isShippable, tierFor } from './gate'
 import type { Check, GateFacts } from './gate'
-import { isOnDefault, relative, shipsAt, shipsHere, shipsOf, whereOf } from './rules'
+import { landsOnDefault, relative, shipsAt, shipsHere, shipsOf, whereOf } from './rules'
 import type { ShipIntent, Verdict } from './rules'
 import { hasMode, workOf } from './modes'
 import { runRegressions } from './regress'
@@ -96,7 +96,7 @@ export async function judgeShipping($: Engine, at: Place, text: string): Promise
   const judging = policy.cfg
   // A merge ships only on the default branch (or possibly on it, after a switch the model cannot follow);
   // a merge on a feature branch brings work in.
-  const intents = ships.filter(one => one.kind !== 'merge' || isOnDefault(one, snap.branch, judging.defaultBranch))
+  const intents = ships.filter(one => landsOnDefault(one, snap.branch, judging.defaultBranch))
   if (intents.length === 0) {
     return null
   }

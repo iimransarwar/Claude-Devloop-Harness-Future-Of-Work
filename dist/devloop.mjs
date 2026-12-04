@@ -3260,10 +3260,26 @@ function destructiveAction(segment, where) {
             safer: "delete the specific paths inside the repository that need to go; whole trees and anything outside it are a person's to remove"
           };
         }
+        const lost = unsavedAt(placed.rel, where);
+        if (lost.length > 0) {
+          return {
+            what: `\`rm -rf\` of ${placed.rel} deletes ${lost.length} file${lost.length === 1 ? "" : "s"} git cannot bring back (untracked, or changed and not committed: ${lost.slice(0, 3).join(", ")}${lost.length > 3 ? ", …" : ""})`,
+            safer: "`git stash push --include-untracked -- <path>` keeps them recoverable (`git stash pop` brings them back); or commit them first, or delete only the files that need to go"
+          };
+        }
       }
     }
   }
   return null;
+}
+function readUnsaved(out) {
+  return out.split("\x00").filter((entry) => entry.length > 3 && entry.slice(0, 2).replace(/[D ]/g, "") !== "").map((entry) => entry.slice(3));
+}
+function mayRemoveTree(command) {
+  return readings(command).some((segments) => segments.some((segment) => segment.program === "rm" && (hasFlag(segment.args, "r", ["--recursive"]) || hasFlag(segment.args, "R", []))));
+}
+function unsavedAt(rel, where) {
+  return [...new Set(Object.values(where.unsaved ?? {}).flat())].filter((file) => file === rel || file.startsWith(`${rel}/`));
 }
 var TEMPORARY = ["/tmp", "/var/tmp", "/private/tmp", "/private/var/tmp"];
 function isTemporary(abs, isGlob, where) {
@@ -3496,7 +3512,9 @@ function shipsBySegment(segments) {
         };
       }
       if (sub === "merge" && !gitOptionExactly(rest, ["--abort", "--quit"])) {
-        return { kind: "merge", on };
+        const named = operands(rest, "mFsX", ["--message", "--file", "--strategy", "--strategy-option", "--into-name"]);
+        const isFastForwardOnly = gitOptionExactly(rest, ["--ff-only"]) && gitOption(rest, ["--ff", "--no-ff", "--squash"]) === null;
+        return { kind: "merge", on, ...named.some((word) => word.hasExpansion || word.hasGlob) ? {} : { sources: named.map((word) => word.text) }, ...isFastForwardOnly ? { isFastForwardOnly } : {} };
       }
     } else if (segment.program === "gh") {
       const [noun, action] = ghWords(segment.args);
@@ -3556,7 +3574,14 @@ function isShipCompanion(segment) {
   }
   return SHIP_READERS.includes(program) || READERS[program] !== undefined && isReaderSegment({ ...segment, isNested: false, wrappers: [] });
 }
-var isMergeShip = (intent, branch, defaultBranch) => intent.on === undefined ? branch === null || branch === defaultBranch : intent.on === null || intent.on === defaultBranch;
+var isMergeShip = (intent, branch, defaultBranch) => (intent.on === undefined ? branch === null || branch === defaultBranch : intent.on === null || intent.on === defaultBranch) && !isUpstreamFastForward(intent, defaultBranch);
+var upstreamOf = (branch) => ["@{u}", "@{upstream}", `${branch}@{u}`, `${branch}@{upstream}`, `origin/${branch}`, `refs/remotes/origin/${branch}`];
+function isUpstreamFastForward(intent, defaultBranch) {
+  return intent.kind === "merge" && intent.isFastForwardOnly === true && intent.sources !== undefined && intent.sources.length > 0 && intent.sources.every((source) => upstreamOf(defaultBranch).includes(source));
+}
+function landsOnDefault(intent, branch, defaultBranch) {
+  return intent.kind !== "merge" || isOnDefault(intent, branch, defaultBranch) && !isUpstreamFastForward(intent, defaultBranch);
+}
 function shipIntents(segments, branch, defaultBranch) {
   return shipsBySegment(segments).map((one) => one !== null && (one.kind !== "merge" || isMergeShip(one, branch, defaultBranch)) ? one : null);
 }
@@ -5308,7 +5333,7 @@ function namesDefaultSecret(tool, input) {
   }
   return ["file_path", "notebook_path", "path", "pattern", "glob"].some((key) => text(key) !== "" && isSecretPattern(text(key), "/", where, DEFAULTS));
 }
-var shippingOf = (text, branch, defaultBranch) => shipsOf(text).filter((one) => one.kind !== "merge" || isOnDefault(one, branch, defaultBranch));
+var shippingOf = (text, branch, defaultBranch) => shipsOf(text).filter((one) => landsOnDefault(one, branch, defaultBranch));
 function shipRules(intents, branch, cfg, tier, ranges) {
   if (intents.some((one) => one.kind === "pr-merge")) {
     return { rule: "human-merge", reason: `Merging a pull request is a person's call: the harness cannot see the pull request's own risk. For this change: ${approvers(tier, cfg)}. Leave the merge to them.` };
@@ -5375,7 +5400,7 @@ function pushSends(committable, sent, seen = { hidden: [], differs: [], differCo
 }
 
 // hooks/records.ts
-var HARNESS_VERSION = "0.17.2";
+var HARNESS_VERSION = "0.17.3";
 var str = (maxLength = 300) => ({ type: "string", maxLength });
 var text = (maxLength = 300) => ({ type: "string", maxLength });
 var nullableText = (maxLength = 300) => ({ type: ["string", "null"], maxLength });
@@ -6663,6 +6688,13 @@ cp -p "$(git rev-parse --git-path index)" "$idx" 2>/dev/null
 plain=""
 tree=""
 if GIT_INDEX_FILE="$idx" git add -A . >/dev/null 2>&1; then
+# git 2.54 and later leave out of git add a submodule .gitmodules marks ignore = all: each one in the index is set to the commit checked out in it, as earlier git staged it.
+GIT_INDEX_FILE="$idx" git ls-files -s -z 2>/dev/null | while IFS= read -r -d '' entry; do
+  case "$entry" in "160000 "*) ;; *) continue ;; esac
+  sub=$(printf '%s' "$entry" | cut -f2-)
+  head=$(git -C "$sub" rev-parse -q --verify HEAD 2>/dev/null) || continue
+  GIT_INDEX_FILE="$idx" git update-index --cacheinfo "160000,$head,$sub" >/dev/null 2>&1
+done
   plain=$(GIT_INDEX_FILE="$idx" git write-tree 2>/dev/null)
   if [ "$#" -gt 0 ]; then
     git -c core.quotePath=false ls-files -o -i --exclude-standard -- "$@" 2>/dev/null | awk -F/ '{ print NF "	" $0 }' | sort -s -n -k1,1 | cut -f2- >"$dir/swept"
@@ -6759,6 +6791,11 @@ var LS_FILES = `
 git rev-parse --git-dir >/dev/null 2>&1 || exit 3
 git -c core.quotePath=false ls-files -- "$@" 2>/dev/null | head -5000
 `;
+var UNSAVED = `
+# devloop:unsaved
+git rev-parse --git-dir >/dev/null 2>&1 || exit 3
+git status --porcelain=v1 -z --untracked-files=all --no-renames -- "$@" 2>/dev/null | head -c 1000000
+`;
 var SCRUBBED = `
 # devloop:scrubbed
 cmd=$1
@@ -6776,7 +6813,17 @@ var ADDED_LINES = `
 dir=$(mktemp -d)
 idx="$dir/index"
 cp -p "$(git rev-parse --git-path index)" "$idx" 2>/dev/null
-tree=$(GIT_INDEX_FILE="$idx" git add -A . >/dev/null 2>&1 && GIT_INDEX_FILE="$idx" git write-tree 2>/dev/null)
+tree=""
+if GIT_INDEX_FILE="$idx" git add -A . >/dev/null 2>&1; then
+# git 2.54 and later leave out of git add a submodule .gitmodules marks ignore = all: each one in the index is set to the commit checked out in it, as earlier git staged it.
+GIT_INDEX_FILE="$idx" git ls-files -s -z 2>/dev/null | while IFS= read -r -d '' entry; do
+  case "$entry" in "160000 "*) ;; *) continue ;; esac
+  sub=$(printf '%s' "$entry" | cut -f2-)
+  head=$(git -C "$sub" rev-parse -q --verify HEAD 2>/dev/null) || continue
+  GIT_INDEX_FILE="$idx" git update-index --cacheinfo "160000,$head,$sub" >/dev/null 2>&1
+done
+  tree=$(GIT_INDEX_FILE="$idx" git write-tree 2>/dev/null)
+fi
 rm -rf "$dir"
 [ -n "$tree" ] || exit 3
 git -c core.quotePath=false diff -U0 --no-renames --no-ext-diff --no-textconv --no-color "$1" "$tree"
@@ -6984,6 +7031,18 @@ function filesUnder(root, dirs) {
   const files = ran.out.split(`
 `).filter((line) => line !== "");
   return Object.fromEntries(dirs.map((dir) => [dir, files.filter((file) => dir === "" || file === dir || file.startsWith(`${dir}/`))]));
+}
+function unsavedUnder(root, dirs) {
+  const listed = dirs.filter((dir) => dir !== "");
+  if (listed.length === 0) {
+    return {};
+  }
+  const ran = script(UNSAVED, listed, root);
+  if (ran.code !== 0) {
+    return {};
+  }
+  const files = readUnsaved(ran.out);
+  return Object.fromEntries(listed.map((dir) => [dir, files.filter((file) => file === dir || file.startsWith(`${dir}/`))]));
 }
 function pushRange(root, cfg, source) {
   const lines = script(PUSH_RANGE, [cfg.defaultBranch, source], root).out.split(`
@@ -7343,7 +7402,8 @@ function shellWhere(text, base, root, isOptedIn) {
   const ships = shipLookups(text);
   const branch = ships.hasMerge || ships.isShip ? currentBranch(root) : null;
   const remote = ships.hasRepoFlag ? remoteSlug(root, repoSlug) : null;
-  return { ...where, filesUnder: isOptedIn ? filesUnder(root, dirs) : {}, folders, branch, remote };
+  const unsaved = isOptedIn && mayRemoveTree(text) ? unsavedUnder(root, dirs) : {};
+  return { ...where, filesUnder: isOptedIn ? filesUnder(root, dirs) : {}, unsaved, folders, branch, remote };
 }
 function judgeOne(call, cfg, isOptedIn, base, root, phase = "idle") {
   const isShell = call.tool === "Bash" || call.tool === "Monitor";

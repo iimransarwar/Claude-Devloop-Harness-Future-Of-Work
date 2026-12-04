@@ -408,7 +408,17 @@ codeIds=$(grep -oE "id: '[RA][0-9]+'" "$here/hooks/residual.ts" | grep -oE '[RA]
 
 # 25b. The eleventh round, V2: the table of what real bash makes of each one-character `$'…'` escape body, which
 #      tests/shell.test.ts compares the decoder with, is what this machine's bash makes of it.
-bash "$here/tests/ansi-c-table.sh" >"$work/ansi-c-table.ts" 2>"$work/ansi-c-table.err" && cmp -s "$work/ansi-c-table.ts" "$here/tests/ansi-c-table.ts" && pass "V2: real bash makes of every one-character \$'…' escape body what tests/ansi-c-table.ts says" || fail "V2: tests/ansi-c-table.ts is not what real bash makes of the escape bodies ($(diff "$work/ansi-c-table.ts" "$here/tests/ansi-c-table.ts" | head -5 | tr '\n' ' ')$(head -c 200 "$work/ansi-c-table.err"))"
+# The table is what bash 4 and later make of the bodies (macOS's own /bin/bash is 3.2, which reads a few of them
+#      otherwise): made by the first bash here that is 4 or later.
+newbash=""
+for b in "$(command -v bash)" /opt/homebrew/bin/bash /usr/local/bin/bash; do
+  [ -x "$b" ] && [ "$("$b" -c 'echo "${BASH_VERSINFO[0]}"' 2>/dev/null || echo 0)" -ge 4 ] && { newbash=$b; break; }
+done
+if [ -z "$newbash" ]; then
+  fail "V2: tests/ansi-c-table.ts is what bash 4 and later make of the escape bodies, and only bash $(bash -c 'echo "$BASH_VERSION"') is here (on macOS: brew install bash)"
+else
+  "$newbash" "$here/tests/ansi-c-table.sh" >"$work/ansi-c-table.ts" 2>"$work/ansi-c-table.err" && cmp -s "$work/ansi-c-table.ts" "$here/tests/ansi-c-table.ts" && pass "V2: real bash makes of every one-character \$'…' escape body what tests/ansi-c-table.ts says" || fail "V2: tests/ansi-c-table.ts is not what real bash makes of the escape bodies ($(diff "$work/ansi-c-table.ts" "$here/tests/ansi-c-table.ts" | head -5 | tr '\n' ' ')$(head -c 200 "$work/ansi-c-table.err"))"
+fi
 
 # 25c. The thirteenth round, BB1: every place that judges a line reads it under both readings. Outside the shell model
 #      itself, `parse` is called only by rules.ts's `parseOf`, and every `parseOf` names the reading of a `READINGS` loop.
@@ -822,7 +832,7 @@ EOF
   # A throw inside the hook refuses.
   slow="$work/final-slow"
   mkdir -p "$slow" && cd "$slow" && git init -q -b main . && git config commit.gpgsign false
-  printf '%s\n' '{ "mode": "enforce", "verify": ["sleep 2", "sleep 1"] }' >devloop.json && printf 'x\n' >a.txt && git add -A && git commit -q -m base && git checkout -q -b feature && printf 'y\n' >>a.txt
+  printf '%s\n' '{ "mode": "enforce", "verify": ["sleep 1", "sleep 4"] }' >devloop.json && printf 'x\n' >a.txt && git add -A && git commit -q -m base && git checkout -q -b feature && printf 'y\n' >>a.txt
   budget() { (cd "$here" && bun -e "
     import { proveGate } from './cli/gate'
     import { findRoot } from './cli/io'
@@ -831,7 +841,7 @@ EOF
     process.stdout.write(('code' in proven ? (proven.json?.error ?? 'said') : 'proven') + ' ' + (Date.now() - started < 1900 ? 'quick' : 'slow') + ('code' in proven ? ' | ' + proven.text : ''))" "$slow" "$1"); }
   first=$(budget 2500)
   expect "F5: past the budget the checks stop and nothing is proven" "${first%% |*}" "out-of-time slow"
-  echo "$first" | grep -q 'finished: sleep 2 (passed); not finished: sleep 1' && pass "R4: the refusal says which checks finished and which did not" || fail "R4: the refusal says which checks finished and which did not ($first)"
+  echo "$first" | grep -q 'finished: sleep 1 (passed); not finished: sleep 4' && pass "R4: the refusal says which checks finished and which did not" || fail "R4: the refusal says which checks finished and which did not ($first)"
   again=$(budget 2500)
   expect "R4: the retry runs every check again: nothing was kept" "${again%% |*}" "out-of-time slow"
   [ -z "$(find "$CLAUDE_PLUGIN_DATA" -name classic-passes.json 2>/dev/null)" ] && pass "R4: no kept-pass file is written anywhere" || fail "R4: no kept-pass file is written anywhere"

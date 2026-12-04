@@ -180,6 +180,13 @@ export type Where = {
    * with no entry is unknown, and is probed as a folder (fail safe).
    */
   folders: Readonly<Record<string, boolean>>
+  /**
+   * The files at or beneath a path a command deletes that git cannot bring
+   * back (untracked and not ignored, or tracked with changes not committed),
+   * by repository-relative path, where the hook listed them (`readUnsaved`).
+   * A path with no entry was not listed: `rm -rf` of it is judged as before.
+   */
+  unsaved?: Readonly<Record<string, readonly string[]>>
   /** Where the harness saved a check's last full output, or null. */
   savedOutput: (command: string) => string | null
   /**
@@ -771,11 +778,39 @@ export function destructiveAction(segment: Segment, where: Where): { what: strin
             safer: 'delete the specific paths inside the repository that need to go; whole trees and anything outside it are a person\'s to remove',
           }
         }
+        // Work git cannot bring back beneath it (untracked, or changed and not committed), as `git clean -f` loses it.
+        const lost = unsavedAt(placed.rel, where)
+        if (lost.length > 0) {
+          return {
+            what: `\`rm -rf\` of ${placed.rel} deletes ${lost.length} file${lost.length === 1 ? '' : 's'} git cannot bring back (untracked, or changed and not committed: ${lost.slice(0, 3).join(', ')}${lost.length > 3 ? ', …' : ''})`,
+            safer: '`git stash push --include-untracked -- <path>` keeps them recoverable (`git stash pop` brings them back); or commit them first, or delete only the files that need to go',
+          }
+        }
       }
     }
   }
 
   return null
+}
+
+/**
+ * The paths in `git status --porcelain -z` output (one `XY <path>` entry per
+ * NUL, the path never quoted: review F5) that git cannot bring back once
+ * deleted: untracked ones, and tracked ones with changes; a deletion alone
+ * (nothing left to lose) is not one.
+ */
+export function readUnsaved(out: string): string[] {
+  return out.split('\0').filter(entry => entry.length > 3 && entry.slice(0, 2).replace(/[D ]/g, '') !== '').map(entry => entry.slice(3))
+}
+
+/** Whether a line may run `rm` with a recursive flag under either reading: only then is what git cannot bring back listed. */
+export function mayRemoveTree(command: string): boolean {
+  return readings(command).some(segments => segments.some(segment => segment.program === 'rm' && (hasFlag(segment.args, 'r', ['--recursive']) || hasFlag(segment.args, 'R', []))))
+}
+
+/** The files at or beneath a repository-relative path that git cannot bring back, from every listing the hook made. */
+function unsavedAt(rel: string, where: Where): string[] {
+  return [...new Set(Object.values(where.unsaved ?? {}).flat())].filter(file => file === rel || file.startsWith(`${rel}/`))
 }
 
 /** The system's temporary folders, where cleaning up is allowed. */
@@ -969,7 +1004,14 @@ export type ShipIntent = (
        */
       misshapen?: string | null
     }
-  | { kind: 'pr-create' | 'pr-ready' | 'pr-merge' | 'merge' }
+  | { kind: 'pr-create' | 'pr-ready' | 'pr-merge' }
+  | {
+      kind: 'merge'
+      /** What it merges, as written; absent where a source is known only when it runs. */
+      sources?: readonly string[]
+      /** `--ff-only`, with nothing after it that lets git make a merge commit (`--ff`, `--no-ff`, `--squash`). */
+      isFastForwardOnly?: boolean
+    }
 ) & { on?: OnBranch }
 
 /** Git sub-commands that only read. */
@@ -1228,7 +1270,11 @@ function shipsBySegment(segments: readonly Segment[]): (ShipIntent | null)[] {
         }
       }
       if (sub === 'merge' && !gitOptionExactly(rest, ['--abort', '--quit'])) {
-        return { kind: 'merge', on }
+        const named = operands(rest, 'mFsX', ['--message', '--file', '--strategy', '--strategy-option', '--into-name'])
+        // Exactly `--ff-only` (git reads `--ff` as its own option, which may make a merge commit).
+        const isFastForwardOnly = gitOptionExactly(rest, ['--ff-only']) && gitOption(rest, ['--ff', '--no-ff', '--squash']) === null
+
+        return { kind: 'merge', on, ...(named.some(word => word.hasExpansion || word.hasGlob) ? {} : { sources: named.map(word => word.text) }), ...(isFastForwardOnly ? { isFastForwardOnly } : {}) }
       }
     } else if (segment.program === 'gh') {
       const [noun, action] = ghWords(segment.args)
@@ -1330,7 +1376,31 @@ function isShipCompanion(segment: Segment): boolean {
  * unknown). A merge anywhere else brings work in.
  */
 export const isMergeShip = (intent: ShipIntent, branch: string | null, defaultBranch: string): boolean =>
-  intent.on === undefined ? branch === null || branch === defaultBranch : intent.on === null || intent.on === defaultBranch
+  (intent.on === undefined ? branch === null || branch === defaultBranch : intent.on === null || intent.on === defaultBranch) && !isUpstreamFastForward(intent, defaultBranch)
+
+/** The spellings of a branch's own upstream on `origin` that a merge may name. */
+const upstreamOf = (branch: string): string[] => ['@{u}', '@{upstream}', `${branch}@{u}`, `${branch}@{upstream}`, `origin/${branch}`, `refs/remotes/origin/${branch}`]
+
+/**
+ * Whether a merge only fast-forwards the default branch to its own upstream
+ * (`git merge --ff-only origin/main` on main): it can make no merge commit,
+ * so it lands nothing that is not on the remote already. Any other merge on
+ * the default branch may (C2.1 F2).
+ */
+function isUpstreamFastForward(intent: ShipIntent, defaultBranch: string): boolean {
+  return intent.kind === 'merge' && intent.isFastForwardOnly === true && intent.sources !== undefined && intent.sources.length > 0
+    && intent.sources.every(source => upstreamOf(defaultBranch).includes(source))
+}
+
+/**
+ * Whether what a line ships lands on the default branch for the gate and the
+ * check after it ran: every push, pull request and alias as before, and a
+ * merge on (or possibly on) the default branch that is not a fast-forward to
+ * its own upstream.
+ */
+export function landsOnDefault(intent: ShipIntent, branch: string | null, defaultBranch: string): boolean {
+  return intent.kind !== 'merge' || (isOnDefault(intent, branch, defaultBranch) && !isUpstreamFastForward(intent, defaultBranch))
+}
 
 /**
  * What each segment ships for the ship-alone rule: a push, a pull request
