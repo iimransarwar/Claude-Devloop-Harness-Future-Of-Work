@@ -1,0 +1,55 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 680 352" width="680" height="352" role="img" aria-label="The Dev loop panel on its Tests tab: two checks passed; a slow end-to-end suite runs in the background, showing 46 tests passed and 1 failed so far as its output marked them, the failing test named, and its latest lines; a Run checks button runs every check again with one click.">
+<title>The Dev loop panel on its Tests tab: two checks passed; a slow end-to-end suite runs in the background, showing 46 tests passed and 1 failed so far as its output marked them, the failing test named, and its latest lines; a Run checks button runs every check again with one click.</title>
+<style>
+  svg { --bg: #f5f7fa; --panel: #ffffff; --fg: #18212f; --muted: #586478; --line: #d5dbe5;
+    --ok: #1a7a63; --run: #a96f14; --bad: #bf362e; --tab: #eef1f6; --tab-on: #dde9fc; --tab-on-line: #2b62c4; --btn: #d9f2ea; }
+  @media (prefers-color-scheme: dark) { svg { --bg: #11151c; --panel: #19202a; --fg: #e5e9f0; --muted: #9ba6b7; --line: #2c3542;
+    --ok: #51c4a6; --run: #e0a84a; --bad: #f1766d; --tab: #222a36; --tab-on: #15284a; --tab-on-line: #70a2f3; --btn: #10352d; } }
+  text { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 11px; fill: var(--fg); }
+  .ground { fill: var(--bg); }
+  .panel { fill: var(--panel); stroke: var(--line); stroke-width: 1.2; }
+  .h { font-family: -apple-system, "Segoe UI", Helvetica, Arial, sans-serif; font-size: 13px; font-weight: 600; }
+  .sub { font-family: -apple-system, "Segoe UI", Helvetica, Arial, sans-serif; font-size: 11px; fill: var(--muted); }
+  .tab { fill: var(--tab); stroke: var(--line); }
+  .tab-on { fill: var(--tab-on); stroke: var(--tab-on-line); stroke-width: 1.5; }
+  .tt { font-family: -apple-system, "Segoe UI", Helvetica, Arial, sans-serif; font-size: 11px; fill: var(--muted); }
+  .tt-on { font-family: -apple-system, "Segoe UI", Helvetica, Arial, sans-serif; font-size: 11px; font-weight: 600; fill: var(--tab-on-line); }
+  .ok { fill: var(--ok); }
+  .run { fill: var(--run); }
+  .bad { fill: var(--bad); }
+  .dim { fill: var(--muted); }
+  .btn { fill: var(--btn); stroke: var(--ok); stroke-width: 1.5; }
+  .bt { font-family: -apple-system, "Segoe UI", Helvetica, Arial, sans-serif; font-size: 12px; font-weight: 600; fill: var(--ok); }
+  .close { font-family: -apple-system, "Segoe UI", Helvetica, Arial, sans-serif; font-size: 13px; fill: var(--muted); }
+</style>
+<rect class="ground" x="0" y="0" width="680" height="352" rx="8"/>
+<rect class="panel" x="10" y="10" width="660" height="332" rx="8"/>
+
+<text class="h" x="26" y="34">Small-fix mode</text>
+<text class="sub" x="26" y="51">6 files changed · medium risk</text>
+<text class="close" x="648" y="32">✕</text>
+
+<rect class="tab" x="26" y="62" width="50" height="22" rx="5"/><text class="tt" x="37" y="77">Gate</text>
+<rect class="tab-on" x="82" y="62" width="54" height="22" rx="5"/><text class="tt-on" x="93" y="77">Tests</text>
+<rect class="tab" x="142" y="62" width="62" height="22" rx="5"/><text class="tt" x="153" y="77">Review</text>
+<rect class="tab" x="210" y="62" width="72" height="22" rx="5"/><text class="tt" x="221" y="77">Features</text>
+<rect class="tab" x="288" y="62" width="70" height="22" rx="5"/><text class="tt" x="299" y="77">Findings</text>
+<rect class="tab" x="364" y="62" width="66" height="22" rx="5"/><text class="tt" x="375" y="77">Activity</text>
+<rect class="tab" x="436" y="62" width="64" height="22" rx="5"/><text class="tt" x="447" y="77">Metrics</text>
+
+<text class="ok" x="26" y="110">✓ npm run -s typecheck: pass · took 14s</text>
+<text class="ok" x="26" y="128">✓ npm test -s: pass · took 38s</text>
+<text class="run" x="26" y="146">… npm run -s e2e (background): running · started 1m 12s ago</text>
+<text class="bad" x="52" y="164">So far: 46 passed, 1 failed (as its output marked them) · 318 lines printed</text>
+<text class="dim" x="66" y="180">· last printed 2s ago</text>
+<text class="bad" x="52" y="198">Failing so far (quoted from its output):</text>
+<text class="bad" x="52" y="214">- checkout › applies a discount code twice</text>
+<text class="dim" x="52" y="232">Latest output (quoted):</text>
+<text class="dim" x="66" y="248">✓ checkout › totals the basket</text>
+<text class="dim" x="66" y="264">✗ checkout › applies a discount code twice</text>
+<text class="dim" x="66" y="280">✓ checkout › shows the delivery date</text>
+
+<rect class="btn" x="26" y="300" width="104" height="28" rx="6"/>
+<text class="bt" x="78" y="319" text-anchor="middle">Run checks</text>
+<text class="sub" x="142" y="319">one click: every check again, the slow ones once the others pass</text>
+</svg>
