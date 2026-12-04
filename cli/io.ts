@@ -71,18 +71,27 @@ export function realOf(path: Placed, where: Where): Placed[] {
   return out
 }
 
-/** Where one place leads once its links are followed, a file not there yet by its folder; null when it cannot be told. */
+/**
+ * Where one place leads once its links are followed: a path not there yet by
+ * the nearest folder above it that is, its links followed, and the rest as
+ * written (a link to the repository's folder, `/var` for `/private/var`, may
+ * sit anywhere above); null when it cannot be told.
+ */
 function realPathOf(abs: string): string | null {
-  try {
-    return realpathSync(abs)
-  } catch {
-    const cut = abs.lastIndexOf('/')
+  let at = abs
+  let rest = ''
+  for (;;) {
     try {
-      const folder = realpathSync(cut <= 0 ? '/' : abs.slice(0, cut))
+      const real = realpathSync(at === '' ? '/' : at)
 
-      return `${folder.replace(/\/$/, '')}/${abs.slice(cut + 1)}`
+      return rest === '' ? real : `${real.replace(/\/$/, '')}/${rest}`
     } catch {
-      return null
+      if (at === '' || at === '/') {
+        return null
+      }
+      const cut = at.lastIndexOf('/')
+      rest = rest === '' ? at.slice(cut + 1) : `${at.slice(cut + 1)}/${rest}`
+      at = at.slice(0, Math.max(0, cut))
     }
   }
 }
@@ -240,7 +249,10 @@ export function whereFor(root: string, cwd: string, stateRoot: string | null): W
   const env = process.env
   const named = Object.fromEntries(ENV_NAMES.filter(name => name !== 'HOME' && name !== 'TMPDIR').map(name => [name, env[name] || null]))
 
-  return whereOf(root, cwd, { home: env.HOME ?? null, tmp: env.TMPDIR || null, stateRoot, env: named })
+  // The root's real place (macOS: /var leads to /private/var): a path read by its real spelling is the repository's too.
+  const real = realPathOf(root)?.replace(/\/+$/, '')
+
+  return whereOf(root, cwd, { home: env.HOME ?? null, tmp: env.TMPDIR || null, stateRoot, env: named, ...(real === undefined || real === root.replace(/\/+$/, '') ? {} : { realRoot: real }) })
 }
 
 /**

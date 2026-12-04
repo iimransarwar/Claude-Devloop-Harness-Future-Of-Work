@@ -2938,6 +2938,16 @@ function unionBy(items, key) {
 }
 var unionPlaces = (places) => unionBy(places, (one) => JSON.stringify([one.spelled, one.abs, one.raw ?? null, one.isMatch === true]));
 var whereOf = (root, cwd = root, more = {}) => ({ root, cwd, home: null, tmp: null, stateRoot: null, filesUnder: {}, folders: {}, savedOutput: () => null, branch: null, sandbox: null, ...more });
+var rootsOf = (where) => [where.root, ...where.realRoot === undefined || normalize(where.realRoot) === normalize(where.root) ? [] : [where.realRoot]];
+function inRepository(abs, where) {
+  for (const root of rootsOf(where)) {
+    const rel = relative(root, root, abs);
+    if (rel !== null) {
+      return rel;
+    }
+  }
+  return null;
+}
 function place(spelled, cwd, where) {
   let abs = null;
   if (spelled === "~" || spelled.startsWith("~/")) {
@@ -2949,7 +2959,7 @@ function place(spelled, cwd, where) {
   }
   const joined = abs === null ? null : spelled.startsWith("/") ? spelled : spelled.startsWith("~") ? `${where.home ?? ""}${spelled.slice(1)}` : `${cwd !== null && cwd.startsWith("/") ? cwd : `${where.cwd}/${cwd ?? ""}`}/${spelled}`;
   const raw = joined !== null && /(?:^|\/)(?!\.\.?(?:\/|$))[^/]+\/(?:\.?\/)*\.\.(?:\/|$)/.test(joined) ? joined : undefined;
-  return { spelled, abs, rel: abs === null ? null : relative(where.root, where.root, abs), ...raw === undefined ? {} : { raw } };
+  return { spelled, abs, rel: abs === null ? null : inRepository(abs, where), ...raw === undefined ? {} : { raw } };
 }
 function physicalPath(raw, real) {
   let at = "";
@@ -3262,7 +3272,7 @@ function isTemporary(abs, isGlob, where) {
   if (!roots.some((one) => path.startsWith(`${one}/`))) {
     return false;
   }
-  const kept = [where.stateRoot, normalize(where.root), ...where.library ?? []].filter((one) => one !== null);
+  const kept = [where.stateRoot, ...rootsOf(where).map(normalize), ...where.library ?? []].filter((one) => one !== null);
   const pattern = isGlob ? compile(path.replace(/^\//, "")) : null;
   return !kept.some((one) => {
     const parts = one.split("/");
@@ -3968,7 +3978,7 @@ function guardedFolders(cfg) {
   }
   return out;
 }
-var concreteOf = (one, where) => [...!one.isAnywhere || one.rule === "protected" ? [normalize(`${where.root}/${one.folder}`)] : [], ...one.isAnywhere && where.home !== null ? [normalize(`${where.home}/${one.folder}`)] : []];
+var concreteOf = (one, where) => [...!one.isAnywhere || one.rule === "protected" ? rootsOf(where).map((root) => normalize(`${root}/${one.folder}`)) : [], ...one.isAnywhere && where.home !== null ? [normalize(`${where.home}/${one.folder}`)] : []];
 function folderRefusal(path, isReplace, cfg, where) {
   if (path.abs === null) {
     return null;
@@ -5365,7 +5375,7 @@ function pushSends(committable, sent, seen = { hidden: [], differs: [], differCo
 }
 
 // hooks/records.ts
-var HARNESS_VERSION = "0.17.1";
+var HARNESS_VERSION = "0.17.2";
 var str = (maxLength = 300) => ({ type: "string", maxLength });
 var text = (maxLength = 300) => ({ type: "string", maxLength });
 var nullableText = (maxLength = 300) => ({ type: ["string", "null"], maxLength });
@@ -6879,15 +6889,19 @@ function realOf(path, where) {
   return out;
 }
 function realPathOf(abs) {
-  try {
-    return realpathSync(abs);
-  } catch {
-    const cut = abs.lastIndexOf("/");
+  let at = abs;
+  let rest = "";
+  for (;; ) {
     try {
-      const folder = realpathSync(cut <= 0 ? "/" : abs.slice(0, cut));
-      return `${folder.replace(/\/$/, "")}/${abs.slice(cut + 1)}`;
+      const real = realpathSync(at === "" ? "/" : at);
+      return rest === "" ? real : `${real.replace(/\/$/, "")}/${rest}`;
     } catch {
-      return null;
+      if (at === "" || at === "/") {
+        return null;
+      }
+      const cut = at.lastIndexOf("/");
+      rest = rest === "" ? at.slice(cut + 1) : `${at.slice(cut + 1)}/${rest}`;
+      at = at.slice(0, Math.max(0, cut));
     }
   }
 }
@@ -6999,7 +7013,8 @@ function treeOf(root, commit) {
 function whereFor(root, cwd, stateRoot) {
   const env = process.env;
   const named = Object.fromEntries(ENV_NAMES.filter((name) => name !== "HOME" && name !== "TMPDIR").map((name) => [name, env[name] || null]));
-  return whereOf(root, cwd, { home: env.HOME ?? null, tmp: env.TMPDIR || null, stateRoot, env: named });
+  const real = realPathOf(root)?.replace(/\/+$/, "");
+  return whereOf(root, cwd, { home: env.HOME ?? null, tmp: env.TMPDIR || null, stateRoot, env: named, ...real === undefined || real === root.replace(/\/+$/, "") ? {} : { realRoot: real } });
 }
 function globsFor(command, where) {
   const listings = new Map;

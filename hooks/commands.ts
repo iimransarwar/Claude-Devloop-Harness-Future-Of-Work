@@ -37,7 +37,7 @@ import { assumptionsOf, designNotes, parseFeatures, readyFeatures, specProblems,
 import {
   attributionOf, brief, bump, cacheOf, clearKept, credentialNames, factsOf, fingerprintOf, git, judgeFeatureCheck, ledger, locate, tasksFactsOf, tasksProbe,
   heldPolicy, metrics, note, policyInForce, questionsOf, record, refresh, run, save, saveCache, saveQuestions, snapshot, specDir,
-  stateDirOf, stateRootOf, sweepCapped, sweepSpecsOf, verifyNow, withSnapshot, FRESH, SWEEP_CAP, loopOf,
+  stateDirOf, stateRootOf, realRootOf, sweepCapped, sweepSpecsOf, verifyNow, withSnapshot, FRESH, SWEEP_CAP, loopOf,
 } from './state'
 import type { InForce, RefusedCheck } from './state'
 import type { Engine, Place, Snapshot } from './state'
@@ -1009,7 +1009,7 @@ async function handoffCommand($: Engine, at: Place, policy: InForce, words: read
     }
     const loop = await loopOf($)
     const home = (await $.env.get('HOME').catch(() => undefined)) ?? null
-    const where = whereOf(at.root, at.cwd, { home, stateRoot: await stateRootOf($) })
+    const where = whereOf(at.root, at.cwd, { home, stateRoot: await stateRootOf($), ...(await realRootOf($, at.root)) })
     const spelled = place(target, at.cwd, where)
     const resolved = spelled.abs === null ? null : await $.fs.stat(spelled.abs, { resolve: true }).then(one => one.realPath ?? null, () => null)
     const placed = resolved === null || resolved === spelled.abs ? [spelled] : [spelled, place(resolved, null, where)]
