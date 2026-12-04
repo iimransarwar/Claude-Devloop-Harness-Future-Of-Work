@@ -9,37 +9,55 @@ has the work checked by someone other than the agent that wrote it, and
 leaves the merge to you.
 
 <p align="center">
-  <img src="docs/images/change-loop.svg" width="420" alt="One change, top to bottom: you ask; the agent edits inside the harness guard; when it stops the harness runs the checks that cover the changed files and hands a failure back; the agent tries to push; before the push lands the gate runs the full checks and a separate read-only reviewer reads the change; then the push goes through and you merge. Six failed rounds on one branch stop the agent.">
+  <img src="docs/images/change-loop.svg" width="420" alt="One change, top to bottom: you ask; the agent edits inside the harness guard; when it stops the harness runs the fast checks, starts the slow ones in the background, and hands a failure back with its failing tests named; when the change is done one independent read-only reviewer reads it; the agent pushes its branch; the gate checks every check, the review and the diff; the push goes through and you merge. Six failed rounds on one branch stop the agent.">
 </p>
 
 ## Why devloop
 
 - **Done means verified.** Your own test commands run every time the agent
-  stops. A failure goes straight back to the agent. "It should work now" is
-  not an answer.
-- **The agent never grades itself.** A separate reviewer, in a fresh context
-  and with read-only access, reads every code change before it can ship.
+  stops. A failure goes straight back to the agent with the failing tests
+  named, quoted from the runner's own output (pytest, Jest, Vitest, go,
+  Gradle, Maven, bun, TAP). "It should work now" is not an answer.
+- **Watch it work.** The Dev loop panel shows every check as it runs: how
+  many tests passed and failed so far, the failing ones by name, the latest
+  lines it printed. One click runs every check again. Another starts a fresh
+  review.
+- **Slow suites never hold you up.** Mark a long suite as a background check.
+  It starts when the agent stops, runs with no time limit, and only shipping
+  waits for it.
+- **The agent never grades itself.** When the change is done, a separate
+  reviewer, in a fresh context and with read-only access, reads it before it
+  can ship. One review per change, not one per step.
 - **Guardrails, not babysitting.** Secret files, your policy, locked tests,
-  destructive commands and production deploys are off limits. The agent is
-  told why, and you are not asked to approve every step.
+  destructive commands and production deploys are off limits. devloop reads
+  a shell command the way bash does (quoting, wildcards, links, folders
+  reached through a symlink), so a clever spelling does not slip past, and a
+  command that would lose work git cannot bring back is refused with a safer
+  one named. The agent is told why, and you are not asked to approve every
+  step.
 - **Specs it cannot quietly rewrite.** For bigger work you approve a spec
   with a check for each requirement. The checks lock, and a feature counts as
   done only when the harness has run its check.
 - **Specs an agent can build from.** A spec carries its design: the ways
   considered and the pick, the architecture, data model, states and flows as
   diagrams, every interface the tests call, screen sketches, failure cases,
-  limits as numbers and a glossary. Each guess is marked and ranked, and a
-  fresh agent reads the spec for anything a builder would still have to
-  guess before you see it.
+  limits as numbers and a glossary. Every dependency it relies on is checked
+  on the web (latest version, advisories, end of life), never from memory.
+  Each guess is marked and ranked, and a fresh agent reads the spec for
+  anything a builder would still have to guess before you see it.
 - **It knows when to stop.** Capped fix and review rounds, and a hard stop
   after repeated failures, so a stuck agent reports back instead of burning
   a day.
+- **It picks up where it left off.** A new session starts from a short
+  briefing: where the change stands, what failed last, what needs you, and
+  the agent's own handoff when it is recent.
 - **It learns your project.** Repeated mistakes become proposed rules that
   run on trial first. You promote the ones that earn it.
 - **Specs you can reuse.** Every finished spec is saved to your own library,
   so later work, in this project or another, starts from it.
 - **Cheap to run.** devloop's own text never changes mid-session, so it
-  never breaks Claude's prompt cache, and what it adds per prompt is small.
+  never breaks Claude's prompt cache, and what it adds per prompt is a few
+  hundred tokens.
 - **Checks before it answers.** Ask a question about the state of things and
   the agent is pushed to look at the source, not answer from memory.
 
@@ -52,6 +70,7 @@ leaves the merge to you.
 | git | Reading the policy from your default branch, diffs and the push gate. |
 | Python 3.8 or later | Only the optional cache-guard. |
 | bun | Only to rebuild `dist/devloop.mjs` from source. |
+| bash 4 or later | Only for devloop's own smoke test (on macOS, `brew install bash`). |
 
 ## Install
 
@@ -165,7 +184,9 @@ Just ask the agent for what you want. devloop works in the background.
 | `/devloop` | See where the current change stands and what is left. |
 | `/devloop spec <name>` | Start a spec for bigger work. |
 | `/devloop approve` | Approve the spec. Its checks lock. |
-| `/devloop review` | Ask for an independent review now. |
+| `/devloop verify` | Run every check again now, the background ones once the others pass. The panel's Run checks does the same. |
+| `/devloop review` | Ask for an independent review now. Once a review's rounds are spent, it offers a fresh one. |
+| `/devloop findings` | What the review left for you to decide. `resolve all <note>` settles them. |
 | `/devloop mode` | Choose your mode: Light, Standard or Thorough, how much time devloop spends. It stays until you change it. |
 | `/devloop done` | Close the change after you have read it. |
 | `/devloop continue` | Let the agent keep going after the loop limit stopped it. |
@@ -176,16 +197,40 @@ Just ask the agent for what you want. devloop works in the background.
 | `/devloop doctor` | Check the setup. |
 | `/devloop help` | Every command. |
 
-Every action is also in the `/` menu as `/devloop-<action>`. When a person types
-any `/devloop` command in a repository that is set up, it opens the Dev loop panel, including in VS Code's narrow
-Claude panel. If a command fails, it shows the real error. Escape closes the panel. A new session opens it by
-itself only where it docks beside the chat as a sidebar; set `"openPanelAtStart": false` in `devloop.json` to
-never open it unasked.
-
-While a change is under way, a colored bar above the prompt shows the phase,
-tests, review, the gate and the risk.
+Every action is also in the `/` menu as `/devloop-<action>`. If a command
+fails, it shows the real error.
 
 The agent may push a branch and open a pull request. Merging is yours.
+
+## The Dev loop panel
+
+<p align="center">
+  <img src="docs/images/dev-loop-panel.svg" width="640" alt="The Dev loop panel on its Tests tab: two checks passed; a slow end-to-end suite runs in the background, showing 46 tests passed and 1 failed so far as its output marked them, the failing test named, and its latest lines; a Run checks button runs every check again with one click.">
+</p>
+
+Everything devloop knows about the change, in one place. Typing any
+`/devloop` command opens it, including in VS Code's narrow Claude panel, and
+Escape closes it. A new session opens it by itself only where it docks beside
+the chat as a sidebar; set `"openPanelAtStart": false` in `devloop.json` to
+never open it unasked.
+
+| Tab | What you see |
+| --- | --- |
+| Gate | Every row between this change and shipping, met or not. Press a row for its detail. |
+| Tests | Each check: passed, failed (its failing tests named, its log), or running live with what it has printed so far. **Run checks** runs every one again. |
+| Review | Where the review stands and its summary. **Review** asks for one, or a fresh cycle once the rounds are spent. |
+| Features | For a spec build, each feature and whether its check passes on the code as it is now. |
+| Findings | What the review found, and what waits for your decision. |
+| Activity | What happened recently, failed rounds, and the audit trail. |
+| Metrics | How changes went: changes closed, first-pass review rate, verification failures, refusals by rule, cost per change and cache hit rate. |
+
+A button press returns at once and its command keeps running, so the panel
+keeps updating while the checks run. Press it again mid-run and it says so
+instead of starting a second copy.
+
+While a change is under way, a colored bar above the prompt shows the phase,
+tests, review, the gate and the risk. Tests, review and the gate are buttons
+that open the panel on their tab.
 
 ## How it works
 
@@ -197,10 +242,12 @@ it stops, reviewed before it ships, merged by a person.
 - **Spec, then build.** While a spec is written only the spec and its tests
   can change. Once you approve it they lock, and the agent builds one feature
   at a time against its check.
-- **Review.** Before a push lands, the gate runs the full checks and scans
-  the added lines for credentials. A separate read-only `reviewer` agent,
-  which never saw the conversation, reads the change and ends with PASS or
-  FAIL.
+- **Review.** When the change is done, a separate read-only `reviewer`
+  agent, which never saw the conversation, reads it and ends with PASS or
+  FAIL. Findings only you can settle wait for you in the panel.
+- **Gate.** Before a push lands, the gate wants the full checks and the
+  background ones passing on the code as it is, the review passed where the
+  risk calls for one, and no credentials in the added lines.
 - **Ready.** You read it, merge it, and close it with `/devloop done`.
 
 **One review per change.** The agent asks for a review once, when the whole
@@ -211,7 +258,9 @@ the result, what was fixed, what needs you, and the tests.
 **Slow tests in the background.** Mark a long suite `"background": true` in
 `devloop.json`. It starts when the agent stops, runs with no time limit, and
 its result counts only for the exact code it ran on. Nothing waits on it
-except shipping.
+except shipping. The Tests tab shows it working as it runs, and a failed one
+runs again with Run checks (or `/devloop verify`). A re-run you start counts
+no round against the agent and does not interrupt it.
 
 **Risk tiers.** A change is as risky as its riskiest file. It is `high` if
 it touches a file in `tiers.high`, a protected file or an instruction file,
@@ -224,13 +273,20 @@ high changes need the independent review to ship.
 one check of the fix. After 6 failed rounds on one branch
 (`loop.failedRounds`) it stops until you run `/devloop continue`.
 
-**Where the rules are enforced.** The same policy is enforced in more than
-one place, so a missing piece does not fail open: the plugin's hooks module,
-classic Claude Code hooks that run `dist/devloop.mjs`, and, if you want them,
-a pre-push git hook and CI.
+<p align="center">
+  <img src="docs/images/spec-flow.svg" width="420" alt="The spec flow: you start a spec; the agent interviews you and writes the spec with its design and one check per feature; every dependency it relies on is checked on the web; a fresh read-only reader lists every place a builder would still have to guess; the harness runs every check and flags one that already passes; you approve and the spec and tests lock; the agent builds one feature at a time and the harness runs that feature's check; when all pass the change goes through the normal loop.">
+</p>
+
+## Where the rules hold
+
+The same policy is enforced in more than one place, so a missing piece does
+not fail open: the plugin's hooks module inside the session, classic Claude
+Code hooks that run `dist/devloop.mjs` if the module is not running, and, if
+you want them, a pre-push git hook and CI. Every one of them judges with the
+same code, against the policy on your default branch.
 
 <p align="center">
-  <img src="docs/images/spec-flow.svg" width="420" alt="The spec flow: you start a spec; the agent writes SPEC.md and one check per feature; the harness runs every check and flags one that already passes; you approve and the spec and tests lock; the agent builds one feature at a time and the harness runs that feature's check; when all pass the change goes through the normal loop.">
+  <img src="docs/images/architecture.svg" width="640" alt="Where devloop's rules hold. Inside the Claude Code session, the devloop hooks module judges every tool call the agent makes, runs the checks when it stops, holds the gate and starts one independent review by fresh read-only reviewer agents; classic hooks running node dist/devloop.mjs hold the same rules if the module is not running. Both use one policy core, the rules and a real shell reader, which reads devloop.json from the default branch. The module keeps its state outside the repository: check logs, handoffs and the audit trail. Outside the session, an optional pre-push git hook and CI run the same core.">
 </p>
 
 ## Your mode: Light, Standard, Thorough
@@ -349,19 +405,19 @@ stops after 12 hours or when you are back, and your Mac must stay awake.
 
 | Path | What |
 | --- | --- |
-| `hooks/` | The harness: guards, the stop check, the gate, review, the ledger. |
+| `hooks/` | The harness: guards, the stop check, background checks, the gate, review, the panel, the ledger. |
 | `cli/`, `dist/devloop.mjs` | The command line, and its committed build. |
 | `agents/` | The read-only `reviewer`, the `learner` that proposes rules, and the `spec-reader` that reads a spec for guesses. |
 | `skills/spec/` | The skill that interviews you and writes a spec, with its design. |
 | `output-styles/` | `Lean`, an optional short-reply output style. |
 | `schemas/` | JSON schemas for the records devloop writes. |
 | `cache-guard/` | The bundled cache-guard. |
-| `docs/` | The reference, the design and the known limits. |
+| `docs/` | The reference, the design, the known limits and the diagrams. |
 | `tests/` | Unit, integration and smoke tests. |
 
 ## Developing devloop
 
-From the repository root, with `bash`, `git`, `node` and `bun` installed:
+From the repository root, with `bash` (4 or later for the smoke test), `git`, `node` and `bun` installed:
 
 ```bash
 tsc -p . --noUnusedLocals --noUnusedParameters
