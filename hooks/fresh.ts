@@ -48,4 +48,5 @@ export const FRESH: Loop = {
   checklistFails: [],
   limit: { branch: null, failed: 0, grant: null, isTold: false, rounds: [], lastPass: null },
   learner: { agentId: null, at: 0, groups: [], runs: 0 },
+  asks: [],
 }

@@ -432,6 +432,25 @@ export type Loop = {
   limit: LoopLimit
   /** The proposer this session started (DESIGN 4.17): it survives /devloop done; a new session starts it over. */
   learner: LearnerRun
+  /**
+   * The person's prompts kept with the change (specs/request-coverage): those
+   * from before the first edit, then those from after it. Only the
+   * prompt.submit handler writes it. Absent in a loop stored before this
+   * field: read as none.
+   */
+  asks?: Ask[]
+}
+
+/** One prompt of the person's as the harness kept it with the change. */
+export type Ask = {
+  /** The words they typed, then any pasted text under its marker line; never empty. */
+  text: string
+  /** When it arrived. */
+  at: number
+  /** Whether the change already had changed files when it arrived. */
+  isOpen: boolean
+  /** Whether the words or the pasted text were cut. */
+  isCut: boolean
 }
 
 /**
