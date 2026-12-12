@@ -842,7 +842,8 @@ var FRESH = {
   task: null,
   checklistFails: [],
   limit: { branch: null, failed: 0, grant: null, isTold: false, rounds: [], lastPass: null },
-  learner: { agentId: null, at: 0, groups: [], runs: 0 }
+  learner: { agentId: null, at: 0, groups: [], runs: 0 },
+  asks: []
 };
 
 // hooks/glob.ts
@@ -4499,6 +4500,179 @@ function contentReason(hit, path) {
   return `devloop.json's rule "${rule.id}" refuses this line in ${path} (${rule.why}): ${hit.line}`;
 }
 
+// hooks/grounding.ts
+var NUDGE = "This is a question about the state of things: check the source before answering, and say what you checked.";
+var REFUSAL = "You were asked a question about the state of things and answered without looking at anything in this turn. Check the source now (read the files, run the query, list the components), then answer and say what you checked. If nothing can be checked (an opinion, a general explanation), say that in one line and stop again.";
+var UNCHECKED = "This answer was given without checking anything";
+function groundingMode(cfg) {
+  return cfg.grounding.mode ?? (cfg.mode === "enforce" ? "observe" : cfg.mode);
+}
+var OPENERS = ["does", "do", "did", "is", "are", "was", "were", "has", "have", "had", "can", "could", "will", "would", "should", "what", "which", "who", "whose", "where", "when", "why", "how"];
+var CHECKING = ["confirm", "verify", "double check", "double-check", "make sure", "are you sure", "is it true", "check whether", "check if", "did you", "have you"];
+var GREETING = /^(?:(?:hi|hello|hey|thanks|thank you|ok|okay|so|and|also|quick question|good (?:morning|afternoon|evening)|please)\b[\s,.!:;\u2013\u2014-]*)+/i;
+var QUESTION_MARK = /\?(?=$|[\s"')\]}*_`>])/;
+var matches2 = (pattern, text) => {
+  try {
+    return new RegExp(pattern, "i").test(text);
+  } catch {
+    return false;
+  }
+};
+var LONG = 280;
+function ownWords(prompt) {
+  return prompt.replace(/<([a-z][\w-]*)\b[^>]*>[\s\S]*?<\/\1>/gi, " ").replace(/<[a-z][\w-]*\b[^>]*\/>/gi, " ").trim();
+}
+function lastSentence(text) {
+  const parts = text.trimEnd().split(/(?<=[.!])\s+|\n+/);
+  return parts[parts.length - 1] ?? text;
+}
+function isQuestionOfFact(prompt, also = [], never = []) {
+  const text = ownWords(prompt);
+  if (text === "" || text.startsWith("/")) {
+    return false;
+  }
+  if (never.some((pattern) => matches2(pattern, text))) {
+    return false;
+  }
+  if (also.some((pattern) => matches2(pattern, text))) {
+    return true;
+  }
+  const opening = text.replace(GREETING, "").match(/^[A-Za-z']+/)?.[0]?.toLowerCase() ?? "";
+  if (OPENERS.includes(opening)) {
+    return true;
+  }
+  if (text.length > LONG) {
+    return QUESTION_MARK.test(lastSentence(text));
+  }
+  if (QUESTION_MARK.test(text)) {
+    return true;
+  }
+  const lower = text.toLowerCase().replace(/\s+/g, " ");
+  return CHECKING.some((phrase) => new RegExp(`(?:^|[^a-z])${phrase.replace(/[-]/g, "[- ]?")}(?:$|[^a-z])`).test(lower));
+}
+function firstLine(prompt) {
+  const line = prompt.trim().split(`
+`)[0] ?? "";
+  return line.length > 120 ? `${line.slice(0, 119)}…` : line;
+}
+var HEDGES = ["from memory", "as far as i recall", "as far as i remember", "i believe", "i assume", "probably", "should be", "likely", "presumably"];
+function hedgeIn(answer) {
+  const lower = answer.toLowerCase();
+  let best = null;
+  for (const phrase of HEDGES) {
+    const found = new RegExp(`(?:^|[^a-z])(${phrase})(?:$|[^a-z])`).exec(lower);
+    if (found !== null) {
+      const at = found.index + found[0].indexOf(found[1] ?? "");
+      if (best === null || at < best.at) {
+        best = { at, length: phrase.length };
+      }
+    }
+  }
+  return best === null ? null : answer.slice(best.at, best.at + best.length);
+}
+var READERS2 = ["Read", "Grep", "Glob", "LS", "NotebookRead", "WebFetch", "WebSearch"];
+var WORK = ["Edit", "Write", "MultiEdit", "NotebookEdit"];
+var AGENTS = ["Agent", "Task"];
+var HARNESS_LOOKS = ["mcp__devloop__devloop_status", "mcp__devloop__feature_check"];
+var NO_LOOK = ["echo", "printf", "sleep", "true", "false", ":", "cd", "pushd", "popd", "export", "unset", "set", "exit", "wait", "clear", "mkdir", "touch", "rm", "rmdir", "mv", "ln", "chmod", "chown", "tee", "yes", "read"];
+function isLook(call) {
+  const tool = call.tool;
+  if (READERS2.includes(tool) || WORK.includes(tool) || AGENTS.includes(tool) || HARNESS_LOOKS.includes(tool)) {
+    return true;
+  }
+  if (tool.startsWith("mcp__")) {
+    return !tool.startsWith("mcp__devloop__");
+  }
+  if (tool !== "Bash" && tool !== "Monitor" && tool !== "PowerShell") {
+    return false;
+  }
+  const command = typeof call.input.command === "string" ? call.input.command : "";
+  return readings(command).every((segments) => segments.some((segment) => {
+    const program = segment.program;
+    if (program === null || NO_LOOK.includes(program)) {
+      return false;
+    }
+    return !(program === "cat" && segment.reads.length === 0 && segment.writes.length > 0);
+  }));
+}
+function looksIn(calls) {
+  return calls.filter(isLook).length;
+}
+function backstop(facts) {
+  if (facts.mode === "off" || !facts.isQuestion || facts.looks > 0 || facts.isTreeChanged || facts.isFreshLook) {
+    return { action: "pass" };
+  }
+  if (facts.mode === "enforce" && !facts.isRefused) {
+    return { action: "refuse", reason: REFUSAL };
+  }
+  const hedge = hedgeIn(facts.answer);
+  return { action: "report", toast: `${UNCHECKED}${hedge === null ? "." : `: it says "${hedge}".`}`, hedge };
+}
+function promptText(content) {
+  if (typeof content === "string") {
+    return content;
+  }
+  if (!Array.isArray(content)) {
+    return null;
+  }
+  const blocks = content.filter((one) => typeof one === "object" && one !== null);
+  if (blocks.some((one) => one.type === "tool_result")) {
+    return null;
+  }
+  return blocks.filter((one) => one.type === "text" && typeof one.text === "string").map((one) => one.text).join(`
+`);
+}
+var MACHINE_TEXT = /^\s*<(?:command-name|command-message|local-command|task-notification|system-reminder|user-prompt-submit-hook|bash-input|bash-stdout)/;
+function lastTurn(text) {
+  const lines = [];
+  for (const raw of text.split(`
+`)) {
+    if (raw.trim() === "") {
+      continue;
+    }
+    try {
+      const value = JSON.parse(raw);
+      if (typeof value === "object" && value !== null) {
+        lines.push(value);
+      }
+    } catch {}
+  }
+  let start = -1;
+  let prompt = "";
+  for (let i = lines.length - 1;i >= 0; i -= 1) {
+    const line = lines[i];
+    if (line.type !== "user" || line.isMeta === true || line.isSidechain === true || line.toolUseResult !== undefined) {
+      continue;
+    }
+    const said = promptText(line.message?.content);
+    if (said !== null) {
+      start = i;
+      prompt = said;
+      break;
+    }
+  }
+  if (start < 0) {
+    return null;
+  }
+  const first = lines[start];
+  const origin = first.origin;
+  const isFromPerson = origin === undefined || origin === null ? first.rowSource === undefined || first.rowSource === null : origin.kind === "human";
+  const isPerson = isFromPerson && !MACHINE_TEXT.test(prompt) && !prompt.trim().startsWith("/");
+  const calls = [];
+  for (const line of lines.slice(start + 1)) {
+    if (line.type !== "assistant" || line.isSidechain === true || !Array.isArray(line.message?.content)) {
+      continue;
+    }
+    for (const block of line.message.content) {
+      if (typeof block === "object" && block !== null && block.type === "tool_use") {
+        const use = block;
+        calls.push({ tool: typeof use.name === "string" ? use.name : "", input: typeof use.input === "object" && use.input !== null ? use.input : {} });
+      }
+    }
+  }
+  return { isPerson, prompt, calls };
+}
+
 // hooks/findings.ts
 var openBlocking = (findings, reviewer) => findings.filter((one) => one.status === "open" && one.isBlocking && (reviewer === undefined || one.reviewer === reviewer));
 
@@ -5739,179 +5913,6 @@ function decidePolicy(working, workingText, baseText) {
     source: "base",
     policy: working === null ? "deleted" : baseText.trim() === (workingText ?? "").trim() ? "same" : "changed"
   };
-}
-
-// hooks/grounding.ts
-var NUDGE = "This is a question about the state of things: check the source before answering, and say what you checked.";
-var REFUSAL = "You were asked a question about the state of things and answered without looking at anything in this turn. Check the source now (read the files, run the query, list the components), then answer and say what you checked. If nothing can be checked (an opinion, a general explanation), say that in one line and stop again.";
-var UNCHECKED = "This answer was given without checking anything";
-function groundingMode(cfg) {
-  return cfg.grounding.mode ?? (cfg.mode === "enforce" ? "observe" : cfg.mode);
-}
-var OPENERS = ["does", "do", "did", "is", "are", "was", "were", "has", "have", "had", "can", "could", "will", "would", "should", "what", "which", "who", "whose", "where", "when", "why", "how"];
-var CHECKING = ["confirm", "verify", "double check", "double-check", "make sure", "are you sure", "is it true", "check whether", "check if", "did you", "have you"];
-var GREETING = /^(?:(?:hi|hello|hey|thanks|thank you|ok|okay|so|and|also|quick question|good (?:morning|afternoon|evening)|please)\b[\s,.!:;\u2013\u2014-]*)+/i;
-var QUESTION_MARK = /\?(?=$|[\s"')\]}*_`>])/;
-var matches2 = (pattern, text) => {
-  try {
-    return new RegExp(pattern, "i").test(text);
-  } catch {
-    return false;
-  }
-};
-var LONG = 280;
-function ownWords(prompt) {
-  return prompt.replace(/<([a-z][\w-]*)\b[^>]*>[\s\S]*?<\/\1>/gi, " ").replace(/<[a-z][\w-]*\b[^>]*\/>/gi, " ").trim();
-}
-function lastSentence(text) {
-  const parts = text.trimEnd().split(/(?<=[.!])\s+|\n+/);
-  return parts[parts.length - 1] ?? text;
-}
-function isQuestionOfFact(prompt, also = [], never = []) {
-  const text = ownWords(prompt);
-  if (text === "" || text.startsWith("/")) {
-    return false;
-  }
-  if (never.some((pattern) => matches2(pattern, text))) {
-    return false;
-  }
-  if (also.some((pattern) => matches2(pattern, text))) {
-    return true;
-  }
-  const opening = text.replace(GREETING, "").match(/^[A-Za-z']+/)?.[0]?.toLowerCase() ?? "";
-  if (OPENERS.includes(opening)) {
-    return true;
-  }
-  if (text.length > LONG) {
-    return QUESTION_MARK.test(lastSentence(text));
-  }
-  if (QUESTION_MARK.test(text)) {
-    return true;
-  }
-  const lower = text.toLowerCase().replace(/\s+/g, " ");
-  return CHECKING.some((phrase) => new RegExp(`(?:^|[^a-z])${phrase.replace(/[-]/g, "[- ]?")}(?:$|[^a-z])`).test(lower));
-}
-function firstLine(prompt) {
-  const line = prompt.trim().split(`
-`)[0] ?? "";
-  return line.length > 120 ? `${line.slice(0, 119)}…` : line;
-}
-var HEDGES = ["from memory", "as far as i recall", "as far as i remember", "i believe", "i assume", "probably", "should be", "likely", "presumably"];
-function hedgeIn(answer) {
-  const lower = answer.toLowerCase();
-  let best = null;
-  for (const phrase of HEDGES) {
-    const found = new RegExp(`(?:^|[^a-z])(${phrase})(?:$|[^a-z])`).exec(lower);
-    if (found !== null) {
-      const at = found.index + found[0].indexOf(found[1] ?? "");
-      if (best === null || at < best.at) {
-        best = { at, length: phrase.length };
-      }
-    }
-  }
-  return best === null ? null : answer.slice(best.at, best.at + best.length);
-}
-var READERS2 = ["Read", "Grep", "Glob", "LS", "NotebookRead", "WebFetch", "WebSearch"];
-var WORK = ["Edit", "Write", "MultiEdit", "NotebookEdit"];
-var AGENTS = ["Agent", "Task"];
-var HARNESS_LOOKS = ["mcp__devloop__devloop_status", "mcp__devloop__feature_check"];
-var NO_LOOK = ["echo", "printf", "sleep", "true", "false", ":", "cd", "pushd", "popd", "export", "unset", "set", "exit", "wait", "clear", "mkdir", "touch", "rm", "rmdir", "mv", "ln", "chmod", "chown", "tee", "yes", "read"];
-function isLook(call) {
-  const tool = call.tool;
-  if (READERS2.includes(tool) || WORK.includes(tool) || AGENTS.includes(tool) || HARNESS_LOOKS.includes(tool)) {
-    return true;
-  }
-  if (tool.startsWith("mcp__")) {
-    return !tool.startsWith("mcp__devloop__");
-  }
-  if (tool !== "Bash" && tool !== "Monitor" && tool !== "PowerShell") {
-    return false;
-  }
-  const command = typeof call.input.command === "string" ? call.input.command : "";
-  return readings(command).every((segments) => segments.some((segment) => {
-    const program = segment.program;
-    if (program === null || NO_LOOK.includes(program)) {
-      return false;
-    }
-    return !(program === "cat" && segment.reads.length === 0 && segment.writes.length > 0);
-  }));
-}
-function looksIn(calls) {
-  return calls.filter(isLook).length;
-}
-function backstop(facts) {
-  if (facts.mode === "off" || !facts.isQuestion || facts.looks > 0 || facts.isTreeChanged || facts.isFreshLook) {
-    return { action: "pass" };
-  }
-  if (facts.mode === "enforce" && !facts.isRefused) {
-    return { action: "refuse", reason: REFUSAL };
-  }
-  const hedge = hedgeIn(facts.answer);
-  return { action: "report", toast: `${UNCHECKED}${hedge === null ? "." : `: it says "${hedge}".`}`, hedge };
-}
-function promptText(content) {
-  if (typeof content === "string") {
-    return content;
-  }
-  if (!Array.isArray(content)) {
-    return null;
-  }
-  const blocks = content.filter((one) => typeof one === "object" && one !== null);
-  if (blocks.some((one) => one.type === "tool_result")) {
-    return null;
-  }
-  return blocks.filter((one) => one.type === "text" && typeof one.text === "string").map((one) => one.text).join(`
-`);
-}
-var MACHINE_TEXT = /^\s*<(?:command-name|command-message|local-command|task-notification|system-reminder|user-prompt-submit-hook|bash-input|bash-stdout)/;
-function lastTurn(text) {
-  const lines = [];
-  for (const raw of text.split(`
-`)) {
-    if (raw.trim() === "") {
-      continue;
-    }
-    try {
-      const value = JSON.parse(raw);
-      if (typeof value === "object" && value !== null) {
-        lines.push(value);
-      }
-    } catch {}
-  }
-  let start = -1;
-  let prompt = "";
-  for (let i = lines.length - 1;i >= 0; i -= 1) {
-    const line = lines[i];
-    if (line.type !== "user" || line.isMeta === true || line.isSidechain === true || line.toolUseResult !== undefined) {
-      continue;
-    }
-    const said = promptText(line.message?.content);
-    if (said !== null) {
-      start = i;
-      prompt = said;
-      break;
-    }
-  }
-  if (start < 0) {
-    return null;
-  }
-  const first = lines[start];
-  const origin = first.origin;
-  const isFromPerson = origin === undefined || origin === null ? first.rowSource === undefined || first.rowSource === null : origin.kind === "human";
-  const isPerson = isFromPerson && !MACHINE_TEXT.test(prompt) && !prompt.trim().startsWith("/");
-  const calls = [];
-  for (const line of lines.slice(start + 1)) {
-    if (line.type !== "assistant" || line.isSidechain === true || !Array.isArray(line.message?.content)) {
-      continue;
-    }
-    for (const block of line.message.content) {
-      if (typeof block === "object" && block !== null && block.type === "tool_use") {
-        const use = block;
-        calls.push({ tool: typeof use.name === "string" ? use.name : "", input: typeof use.input === "object" && use.input !== null ? use.input : {} });
-      }
-    }
-  }
-  return { isPerson, prompt, calls };
 }
 
 // hooks/inject.ts

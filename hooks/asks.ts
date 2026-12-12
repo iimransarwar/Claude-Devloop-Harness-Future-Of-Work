@@ -42,6 +42,16 @@ export function askOf(text: string, at: number, isOpen: boolean): Ask | null {
 }
 
 /**
+ * Whether a prompt arrives with a change open. A tree that was read decides
+ * by its changed files. One that could not be read says nothing either way,
+ * so a change known to be open (files last seen changed, or a message kept
+ * from after an edit) stays open: a failed read never starts the kept
+ * messages over (review finding F7).
+ */
+export const isOpenAt = (changed: readonly string[], isTreeRead: boolean, kept: readonly Ask[]): boolean =>
+  changed.length > 0 || (!isTreeRead && kept.some(one => one.isOpen))
+
+/**
  * The kept list with one more message. Before the first edit the latest
  * `ASKS_BEFORE` are kept, and a message that arrives with no change open
  * after one had been starts the list over: the last change is gone. After
