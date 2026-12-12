@@ -323,6 +323,12 @@ const content = (files: Round['files'], file: string): string | null => files[fi
 /** What a person reads on a finding whose quote the harness could not find. */
 const UNVERIFIED = 'the quoted line is not at the line cited, so a person checks it: '
 
+/** The name a reviewer cites what the person asked for by, as `REQUEST:<line>`: the kept messages (asks.ts), never a file on disk. */
+export const REQUEST_FILE = 'REQUEST'
+
+/** What a person reads on a finding that quotes their own request. */
+export const NOT_MET = 'asked for, not in the change: '
+
 /** A raw finding with the reading whose quote is in the file, and whether one was. */
 function checked(raw: RawFinding, files: Round['files']): RawFinding & { isVerified: boolean } {
   const reading = verifiedReading(raw, content(files, raw.file))
@@ -392,13 +398,16 @@ export function settleRound(input: Round): Settled {
     // Each quote is checked (and the reading whose quote is there chosen) before the cap.
     for (const raw of capFindings(parsed.findings.filter(one => !reReported.has(one)).map(one => checked(one, files)))) {
       const { isVerified } = raw
+      // Something the person asked for that the change lacks (specs/request-coverage): the quote is their own words in
+      // the kept messages, so it is theirs to decide and blocks whatever severity, route or flag the reviewer wrote.
+      const isAsked = isVerified && raw.file === REQUEST_FILE
       // Outside a scoped round's lines (decision 8): a follow-up, unless high or critical, which counts as missed earlier.
-      const outside = input.isScoped === true && raw.isOutside === true ? (isMissedEarlier(raw.severity) ? MISSED : OUTSIDE) : ''
-      const isBlocking = outside !== OUTSIDE && isBlockingAt(raw, tier)
+      const outside = !isAsked && input.isScoped === true && raw.isOutside === true ? (isMissedEarlier(raw.severity) ? MISSED : OUTSIDE) : ''
+      const isBlocking = isAsked || (outside !== OUTSIDE && isBlockingAt(raw, tier))
       // A blocking finding the harness cannot verify is not demoted: a person decides it.
       const status: Finding['status'] = isBlocking ? 'open' : isVerified ? 'deferred' : 'note'
-      const route: Route = !isVerified && isBlocking ? 'decision' : outside === OUTSIDE ? 'defer' : raw.route
-      const problem = `${outside}${!isVerified && isBlocking ? `${UNVERIFIED}${raw.problem}` : raw.problem}`
+      const route: Route = isAsked || (!isVerified && isBlocking) ? 'decision' : outside === OUTSIDE ? 'defer' : raw.route
+      const problem = isAsked ? `${NOT_MET}${raw.problem}` : `${outside}${!isVerified && isBlocking ? `${UNVERIFIED}${raw.problem}` : raw.problem}`
       // Already known and still open, or already decided by a person: not a new finding.
       const known = isVerified ? findings.find(one => (one.status === 'open' || one.status === 'resolved') && keyOf(one) === keyOf(raw)) : undefined
       if (known !== undefined) {
@@ -419,7 +428,7 @@ export function settleRound(input: Round): Settled {
       }
       const made: Finding = {
         id: `F${next}`, reviewer: name, severity: raw.severity, file: raw.file, line: raw.line, quote: raw.quote, problem,
-        evidence: raw.evidence, isPreExisting: raw.isPreExisting, route, status, isBlocking, round, seen: round, note: null,
+        evidence: raw.evidence, isPreExisting: isAsked ? false : raw.isPreExisting, route, status, isBlocking, round, seen: round, note: null,
       }
       next += 1
       findings.push(made)
