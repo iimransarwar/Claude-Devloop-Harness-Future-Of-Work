@@ -1,0 +1,26 @@
+{
+  "mode": "observe",
+  "defaultBranch": "main",
+  "verify": [
+    "claude plugin test .",
+    {
+      "run": "bash tests/smoke.sh",
+      "background": true
+    }
+  ],
+  "tiers": {
+    "high": [
+      "**/auth/**",
+      "**/payments/**",
+      "**/billing/**",
+      "**/migrations/**",
+      ".github/workflows/**",
+      "Dockerfile",
+      "**/*.tf"
+    ],
+    "low": [
+      "**/*.md",
+      "docs/**"
+    ]
+  }
+}
