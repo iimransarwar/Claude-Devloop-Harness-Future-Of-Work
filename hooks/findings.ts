@@ -76,8 +76,8 @@ function locationOf(field: string): { file: string; line: number } | null {
  * Reads a reviewer's answer: finding lines
  * `F<n> | <severity> | <file>:<line> | <quote> | <problem> | <evidence>`
  * with optional `pre_existing` and a route (`fix`, `decision`, `defer`) at
- * the end, re-check lines `F<n> | resolved|open`, and the last
- * `VERDICT: PASS|FAIL`. Tolerant of markdown around them. A `|` may sit in
+ * the end, re-check lines `F<n> | resolved|open`, and the closing line
+ * `VERDICT: PASS|FAIL` (`verdictOf`). Tolerant of markdown around them. A `|` may sit in
  * the quote or the problem: every split is kept (`readings`), and the quote
  * check picks the one that is in the file. A line that looks like a finding
  * but does not fit (a field missing, an unknown severity, no line number) is
@@ -87,6 +87,7 @@ export function parseReview(text: string): Parsed {
   const findings: RawFinding[] = []
   const rechecks: Record<string, 'resolved' | 'open'> = {}
   const unread: string[] = []
+  const written = new Map<string, string>()
   for (const raw of text.split('\n')) {
     const line = unwrap(raw)
     const parts = line.split('|')
@@ -139,14 +140,35 @@ export function parseReview(text: string): Parsed {
       readings.push({ quote: bare(rest.slice(0, cut).join('|')), problem: bare(rest.slice(cut, -1).join('|')), evidence })
     }
     const first = readings[0] ?? { quote: '', problem: '', evidence }
-    if (!findings.some(one => one.id === name)) {
+    const earlier = written.get(name)
+    if (earlier === undefined) {
+      written.set(name, line)
       findings.push({ id: name, severity: said as Severity, file: at.file, line: at.line, ...first, isPreExisting, route, readings, ...(isOutside ? { isOutside } : {}) })
+    } else if (earlier !== line) {
+      // One id, two different findings: which one the reviewer meant cannot be told, so neither is dropped.
+      unread.push(`${name} is given twice: ${line}`.slice(0, 200))
     }
   }
-  const verdicts = [...text.matchAll(/VERDICT\s*:\s*[*_`]*\s*(PASS|FAIL)\b/gi)]
-  const last = verdicts[verdicts.length - 1]?.[1]?.toUpperCase()
 
-  return { verdict: last === 'PASS' || last === 'FAIL' ? last : null, findings, rechecks, unread }
+  return { verdict: verdictOf(text), findings, rechecks, unread }
+}
+
+/**
+ * The verdict of an answer: its last line, when that line is the verdict
+ * and nothing else. A verdict named inside a sentence or a finding's quote
+ * is no verdict, and neither is one with text after it, nor two verdict
+ * lines that disagree: what the reviewer concluded cannot be told, and null
+ * is a format failure. A code fence closing after the line is noise.
+ */
+function verdictOf(text: string): 'PASS' | 'FAIL' | null {
+  const lines = text.split('\n').map(raw => bare(unwrap(raw))).filter(line => line !== '' && !/^[`~]{3,}\w*$/.test(line))
+  const said = lines.map(line => /^[*_`]*VERDICT\s*:\s*[*_`]*\s*(PASS|FAIL)[*_`]*\.?$/i.exec(line)?.[1]?.toUpperCase())
+  const last = said[said.length - 1]
+  if ((last !== 'PASS' && last !== 'FAIL') || said.some(one => one !== undefined && one !== last)) {
+    return null
+  }
+
+  return last
 }
 
 /**

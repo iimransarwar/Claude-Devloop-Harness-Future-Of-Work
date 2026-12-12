@@ -874,8 +874,11 @@ check, tier table, lifecycle, backlog, prompts), `hooks/review.ts` the work.
 - **Format**: `F<n> | <critical|high|medium|low|nit> | <file>:<line> |
   <quote> | <problem> | <evidence>`, optionally `| pre_existing` and a route
   `| fix|decision|defer` (default `fix`); `F<n> | resolved|open` re-checks an
-  earlier finding; the last `VERDICT: PASS|FAIL` counts. The parser skips
-  markdown around a line and keeps a `|` inside a quote.
+  earlier finding; the answer ends with one line, `VERDICT: PASS|FAIL`, and
+  nothing after it. A verdict named inside a sentence, text after the line,
+  or two verdict lines that disagree are no verdict; one id given to two
+  different findings is an unread line. The parser skips markdown around a
+  line and keeps a `|` inside a quote.
 - **Format failure**: an answer with no readable verdict is restated once by
   a second agent given that answer, with the same model; it is not a round.
   A second miss leaves a harness finding (no file, route `decision`) that

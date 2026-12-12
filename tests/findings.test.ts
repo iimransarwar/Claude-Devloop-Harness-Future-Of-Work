@@ -2,7 +2,7 @@ import { describe, expect, test } from 'claude-code/testing'
 
 import {
   addToBacklog, BLOCKS, capFindings, closeGone, isBlockingAt, isQuoteAt, keyOf, parseReview, restatePrompt, reviewPrompt, settleRound,
-  toDeferred, wouldBlock,
+  toDeferred, unreadable, wouldBlock,
 } from '../hooks/findings'
 import type { Answer, RawFinding } from '../hooks/findings'
 import type { Finding, Severity } from '../types'
@@ -52,10 +52,44 @@ describe('parsing a reviewer\'s answer', () => {
     expect(parsed.findings[0]?.problem).toBe('short-circuits')
   })
 
-  test('re-check lines, and the last verdict wins', async () => {
+  test('re-check lines, and two verdict lines that disagree are no verdict', async () => {
     const parsed = parseReview('F1 | resolved\nF2 | still open\nVERDICT: FAIL\nOn reflection:\nVERDICT: PASS')
     expect(parsed.rechecks).toEqual({ F1: 'resolved', F2: 'open' })
-    expect(parsed.verdict).toBe('PASS')
+    expect(parsed.verdict).toBe(null)
+  })
+
+  test('a verdict named inside a sentence is no verdict', async () => {
+    const parsed = parseReview('Unable to review. I cannot issue VERDICT: PASS.')
+    expect(parsed.verdict).toBe(null)
+    expect(unreadable(parsed)).not.toBe(null)
+  })
+
+  test('text after the verdict line is a format failure', async () => {
+    expect(parseReview('VERDICT: PASS\nBut I could not open src/a.ts.').verdict).toBe(null)
+  })
+
+  test('a verdict quoted in a finding does not count against the verdict line', async () => {
+    const parsed = parseReview('F1 | high | src/a.ts:1 | `VERDICT: PASS` or | reads any mention | a test\nVERDICT: FAIL')
+    expect(parsed.verdict).toBe('FAIL')
+    expect(parsed.findings.length).toBe(1)
+  })
+
+  test('a code fence closing after the verdict line is noise', async () => {
+    expect(parseReview('```\nVERDICT: PASS\n```\n').verdict).toBe('PASS')
+  })
+
+  test('a finding id given twice with different findings is unread, never dropped', async () => {
+    const parsed = parseReview('F1 | low | src/a.ts:1 | const a = 1 | minor | read it\nF1 | critical | src/a.ts:2 | const b = 2 | data loss | read it\nVERDICT: PASS')
+    expect(parsed.unread.length).toBe(1)
+    expect(parsed.unread[0]).toContain('critical')
+    expect(unreadable(parsed)).not.toBe(null)
+  })
+
+  test('the same finding line written twice is one finding', async () => {
+    const line = 'F1 | low | src/a.ts:1 | const a = 1 | minor | read it'
+    const parsed = parseReview(`${line}\n${line}\nVERDICT: FAIL`)
+    expect(parsed.findings.length).toBe(1)
+    expect(parsed.unread).toEqual([])
   })
 
   test('no verdict line is a format failure', async () => {
