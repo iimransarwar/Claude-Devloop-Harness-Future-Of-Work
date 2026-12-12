@@ -1,0 +1,58 @@
+[
+  {
+    "id": "ask-kept",
+    "description": "A person's prompt is kept with the change as the words they typed; tagged blocks they did not type are left out, and a prompt with no words of theirs is not kept",
+    "check": "claude plugin test . 2>&1 | grep -qF '(pass) request coverage > 1: '",
+    "criteria": [1],
+    "dependsOn": []
+  },
+  {
+    "id": "asks-before-first-edit",
+    "description": "Before the first edit of a change only the latest five prompts are kept",
+    "check": "claude plugin test . 2>&1 | grep -qF '(pass) request coverage > 2: '",
+    "criteria": [2],
+    "dependsOn": ["ask-kept"]
+  },
+  {
+    "id": "asks-after-first-edit",
+    "description": "After the first edit each prompt is added and marked as after it, the latest twenty at most, and the prompts from before stay",
+    "check": "claude plugin test . 2>&1 | grep -qF '(pass) request coverage > 3: '",
+    "criteria": [3],
+    "dependsOn": ["ask-kept"]
+  },
+  {
+    "id": "paste-capped",
+    "description": "Pasted text is kept up to 4,000 characters and the kept message says when and by how much it was cut",
+    "check": "claude plugin test . 2>&1 | grep -qF '(pass) request coverage > 4: '",
+    "criteria": [4],
+    "dependsOn": ["ask-kept"]
+  },
+  {
+    "id": "reviewer-given-request",
+    "description": "With no spec the general reviewer's prompt holds the kept messages with numbered lines and the instruction to check against them; with a spec it holds none",
+    "check": "claude plugin test . 2>&1 | grep -qF '(pass) request coverage > 5: '",
+    "criteria": [5],
+    "dependsOn": ["asks-after-first-edit"]
+  },
+  {
+    "id": "request-finding-is-decision",
+    "description": "A finding citing REQUEST:<line> whose quote is in the kept messages settles as an open, blocking decision for the person at every tier; one whose quote is not there gets no such standing",
+    "check": "claude plugin test . 2>&1 | grep -qF '(pass) request coverage > 6: '",
+    "criteria": [6],
+    "dependsOn": []
+  },
+  {
+    "id": "request-finding-through-hooks",
+    "description": "Through the hooks a missing requirement reaches the person as a decision with no restatement, and the round passes once the person resolves it",
+    "check": "claude plugin test . 2>&1 | grep -qF '(pass) request coverage > 7: '",
+    "criteria": [7],
+    "dependsOn": ["reviewer-given-request", "request-finding-is-decision"]
+  },
+  {
+    "id": "asks-reset",
+    "description": "The first prompt after a change has shipped starts a new set with none of the last change's messages",
+    "check": "claude plugin test . 2>&1 | grep -qF '(pass) request coverage > 8: '",
+    "criteria": [8],
+    "dependsOn": ["asks-after-first-edit"]
+  }
+]

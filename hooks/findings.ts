@@ -3,7 +3,9 @@
 // lifecycle across rounds, the deferred backlog, and the words of the
 // reviewer's prompt. Nothing here touches `$`; review.ts does the work.
 
-import type { Deferred, Finding, Route, Severity, Tier } from '../types'
+import type { Ask, Deferred, Finding, Route, Severity, Tier } from '../types'
+
+import { requestFile } from './asks'
 
 export const SEVERITIES: readonly Severity[] = ['critical', 'high', 'medium', 'low', 'nit']
 
@@ -76,8 +78,8 @@ function locationOf(field: string): { file: string; line: number } | null {
  * Reads a reviewer's answer: finding lines
  * `F<n> | <severity> | <file>:<line> | <quote> | <problem> | <evidence>`
  * with optional `pre_existing` and a route (`fix`, `decision`, `defer`) at
- * the end, re-check lines `F<n> | resolved|open`, and the last
- * `VERDICT: PASS|FAIL`. Tolerant of markdown around them. A `|` may sit in
+ * the end, re-check lines `F<n> | resolved|open`, and the closing line
+ * `VERDICT: PASS|FAIL` (`verdictOf`). Tolerant of markdown around them. A `|` may sit in
  * the quote or the problem: every split is kept (`readings`), and the quote
  * check picks the one that is in the file. A line that looks like a finding
  * but does not fit (a field missing, an unknown severity, no line number) is
@@ -87,6 +89,7 @@ export function parseReview(text: string): Parsed {
   const findings: RawFinding[] = []
   const rechecks: Record<string, 'resolved' | 'open'> = {}
   const unread: string[] = []
+  const written = new Map<string, string>()
   for (const raw of text.split('\n')) {
     const line = unwrap(raw)
     const parts = line.split('|')
@@ -139,14 +142,35 @@ export function parseReview(text: string): Parsed {
       readings.push({ quote: bare(rest.slice(0, cut).join('|')), problem: bare(rest.slice(cut, -1).join('|')), evidence })
     }
     const first = readings[0] ?? { quote: '', problem: '', evidence }
-    if (!findings.some(one => one.id === name)) {
+    const earlier = written.get(name)
+    if (earlier === undefined) {
+      written.set(name, line)
       findings.push({ id: name, severity: said as Severity, file: at.file, line: at.line, ...first, isPreExisting, route, readings, ...(isOutside ? { isOutside } : {}) })
+    } else if (earlier !== line) {
+      // One id, two different findings: which one the reviewer meant cannot be told, so neither is dropped.
+      unread.push(`${name} is given twice: ${line}`.slice(0, 200))
     }
   }
-  const verdicts = [...text.matchAll(/VERDICT\s*:\s*[*_`]*\s*(PASS|FAIL)\b/gi)]
-  const last = verdicts[verdicts.length - 1]?.[1]?.toUpperCase()
 
-  return { verdict: last === 'PASS' || last === 'FAIL' ? last : null, findings, rechecks, unread }
+  return { verdict: verdictOf(text), findings, rechecks, unread }
+}
+
+/**
+ * The verdict of an answer: its last line, when that line is the verdict
+ * and nothing else. A verdict named inside a sentence or a finding's quote
+ * is no verdict, and neither is one with text after it, nor two verdict
+ * lines that disagree: what the reviewer concluded cannot be told, and null
+ * is a format failure. A code fence closing after the line is noise.
+ */
+function verdictOf(text: string): 'PASS' | 'FAIL' | null {
+  const lines = text.split('\n').map(raw => bare(unwrap(raw))).filter(line => line !== '' && !/^[`~]{3,}\w*$/.test(line))
+  const said = lines.map(line => /^[*_`]*VERDICT\s*:\s*[*_`]*\s*(PASS|FAIL)[*_`]*\.?$/i.exec(line)?.[1]?.toUpperCase())
+  const last = said[said.length - 1]
+  if ((last !== 'PASS' && last !== 'FAIL') || said.some(one => one !== undefined && one !== last)) {
+    return null
+  }
+
+  return last
 }
 
 /**
@@ -301,6 +325,12 @@ const content = (files: Round['files'], file: string): string | null => files[fi
 /** What a person reads on a finding whose quote the harness could not find. */
 const UNVERIFIED = 'the quoted line is not at the line cited, so a person checks it: '
 
+/** The name a reviewer cites what the person asked for by, as `REQUEST:<line>`: the kept messages (asks.ts), never a file on disk. */
+export const REQUEST_FILE = 'REQUEST'
+
+/** What a person reads on a finding that quotes their own request. */
+export const NOT_MET = 'asked for, not in the change: '
+
 /** A raw finding with the reading whose quote is in the file, and whether one was. */
 function checked(raw: RawFinding, files: Round['files']): RawFinding & { isVerified: boolean } {
   const reading = verifiedReading(raw, content(files, raw.file))
@@ -370,13 +400,16 @@ export function settleRound(input: Round): Settled {
     // Each quote is checked (and the reading whose quote is there chosen) before the cap.
     for (const raw of capFindings(parsed.findings.filter(one => !reReported.has(one)).map(one => checked(one, files)))) {
       const { isVerified } = raw
+      // Something the person asked for that the change lacks (specs/request-coverage): the quote is their own words in
+      // the kept messages, so it is theirs to decide and blocks whatever severity, route or flag the reviewer wrote.
+      const isAsked = isVerified && raw.file === REQUEST_FILE
       // Outside a scoped round's lines (decision 8): a follow-up, unless high or critical, which counts as missed earlier.
-      const outside = input.isScoped === true && raw.isOutside === true ? (isMissedEarlier(raw.severity) ? MISSED : OUTSIDE) : ''
-      const isBlocking = outside !== OUTSIDE && isBlockingAt(raw, tier)
+      const outside = !isAsked && input.isScoped === true && raw.isOutside === true ? (isMissedEarlier(raw.severity) ? MISSED : OUTSIDE) : ''
+      const isBlocking = isAsked || (outside !== OUTSIDE && isBlockingAt(raw, tier))
       // A blocking finding the harness cannot verify is not demoted: a person decides it.
       const status: Finding['status'] = isBlocking ? 'open' : isVerified ? 'deferred' : 'note'
-      const route: Route = !isVerified && isBlocking ? 'decision' : outside === OUTSIDE ? 'defer' : raw.route
-      const problem = `${outside}${!isVerified && isBlocking ? `${UNVERIFIED}${raw.problem}` : raw.problem}`
+      const route: Route = isAsked || (!isVerified && isBlocking) ? 'decision' : outside === OUTSIDE ? 'defer' : raw.route
+      const problem = isAsked ? `${NOT_MET}${raw.problem}` : `${outside}${!isVerified && isBlocking ? `${UNVERIFIED}${raw.problem}` : raw.problem}`
       // Already known and still open, or already decided by a person: not a new finding.
       const known = isVerified ? findings.find(one => (one.status === 'open' || one.status === 'resolved') && keyOf(one) === keyOf(raw)) : undefined
       if (known !== undefined) {
@@ -397,7 +430,7 @@ export function settleRound(input: Round): Settled {
       }
       const made: Finding = {
         id: `F${next}`, reviewer: name, severity: raw.severity, file: raw.file, line: raw.line, quote: raw.quote, problem,
-        evidence: raw.evidence, isPreExisting: raw.isPreExisting, route, status, isBlocking, round, seen: round, note: null,
+        evidence: raw.evidence, isPreExisting: isAsked ? false : raw.isPreExisting, route, status, isBlocking, round, seen: round, note: null,
       }
       next += 1
       findings.push(made)
@@ -540,6 +573,7 @@ Add \`| pre_existing\` when the problem is in code this change did not touch (it
 - For each open finding you were given, write \`F<n> | resolved\` when the change now handles it, or report it again with the same F<n> when it does not.
 - Say how you know: start the evidence with \`inferred:\` when you reasoned to the problem without seeing it in the code or a result (it goes to a person, never blocks by itself). A claim that something is absent names where you looked ("searched src/ for retries").
 - Which severities block depends on the change's risk; the harness decides the outcome from the findings. Your verdict line is your summary.
+- When the facts give what the person asked for, check the change against it. For each thing asked for that the change does not do, or does only in part, write one finding line with \`REQUEST:<line>\` as the file and line, their words at that line as the quote, what is missing as the problem and where you looked as the evidence: severity high when it is missing, medium when it is partial. It goes to the person as a decision, never to the builder. Raise none for a message that only answers the agent's question, or for something a later message withdrew.
 
 Do not report: style, naming or formatting; matters of taste; anything you could not confirm by opening the file; problems in code this change did not touch, unless marked pre_existing; requests for more tests or guards on a property a test already shows in both directions.
 
@@ -574,10 +608,20 @@ export type PromptFacts = {
   delta?: string | null
   /** Changed files git does not track yet: in the diff, but not committed (they may predate the change). */
   untracked?: readonly string[]
+  /**
+   * What the person asked for, as the harness kept it (specs/request-coverage):
+   * given to the general reviewer of a change with no spec, which cites a
+   * line of it as `REQUEST:<line>`. A spec is the requirement, so with one
+   * these are left out.
+   */
+  asks?: readonly Ask[]
 }
 
 /** devloop's own files: the harness's policy and records, judged by a person, never the change's code. */
 export const HARNESS_FILES = /^(?:devloop\.json|REVIEW\.md|AGENTS\.md|evals\/|\.claude\/|\.devloop\/)/
+
+/** What the reviewer is told above the person's kept messages, each line numbered as `REQUEST:<line>` cites it. */
+const ASKED_BRIEF = 'What the person asked for, as the harness kept it (the builder did not write this). The first message is usually the request; a later one may answer the agent\'s question or ask for something new: judge which. Cite a line of it as `REQUEST:<line>`.'
 
 /** The most of the diff since the last round a scoped prompt carries; past it, the files are named and the whole diff read. */
 export const DELTA_CHARS = 60_000
@@ -598,13 +642,16 @@ export function scopedBrief(round: number): string {
  * findings are listed as facts to re-check, in the format.
  */
 export function reviewPrompt(facts: PromptFacts): string {
+  const asked = facts.spec === null ? requestFile(facts.asks ?? []) : ''
   const task = [
     '## Task',
     facts.brief,
     facts.reviewMd !== null
       ? `REVIEW.md as the base branch has it (a copy in the working tree is ignored, so a change cannot rewrite its own review):\n\n${facts.reviewMd.trim()}`
       : 'The base branch has no REVIEW.md: use this brief alone.',
-    facts.spec === null ? 'There is no spec: this is a small fix; judge the diff on its own terms.' : `The spec is specs/${facts.spec}/SPEC.md and specs/${facts.spec}/features.json.`,
+    facts.spec !== null ? `The spec is specs/${facts.spec}/SPEC.md and specs/${facts.spec}/features.json.`
+      : asked === '' ? 'There is no spec: this is a small fix; judge the diff on its own terms.'
+        : 'There is no spec: judge the diff on its own terms, and against what the person asked for (their messages are under Current facts).',
     `The change is measured from base commit ${facts.base ?? 'unknown'}.`,
   ].join('\n\n')
   const blocking = BLOCKS[facts.tier].join(', ')
@@ -626,6 +673,7 @@ export function reviewPrompt(facts: PromptFacts): string {
     `Risk tier: ${facts.tier}. At this tier these severities block: ${blocking}.`,
     `Changed files (${facts.changed.length}): ${facts.changed.slice(0, 60).join(', ')}${facts.changed.length > 60 ? ', …' : ''}`,
     ...untrackedLines(facts.changed, facts.untracked ?? []),
+    ...(asked === '' ? [] : [`${ASKED_BRIEF}\n\n${asked.split('\n').map((line, index) => `${index + 1}| ${line}`).join('\n')}`]),
     'You run nothing: the harness ran the checks, and their results are below. Judge from the diff, the code and these results.',
     ...(facts.tests === undefined ? [] : [facts.tests.length > 0 ? `Tests on this tree (from the harness):\n${facts.tests.map(one => `  ${one}`).join('\n')}` : 'Tests on this tree: none set.']),
     `This is round ${facts.round} of ${facts.maxRounds}.`,

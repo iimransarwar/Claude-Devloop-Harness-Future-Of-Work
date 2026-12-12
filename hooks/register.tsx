@@ -11,6 +11,7 @@ import type { CommandRunInput, CommandRunResult, Register, RenderChildren, Sessi
 
 import type { Loop, PaneTab } from '../types'
 import { cacheReport, hitRate, meterTurn } from './cache'
+import { askOf, isOpenAt, keptAsks } from './asks'
 import type { Miss } from './cache'
 import { briefFacts, command, keepGate, NOT_GIT_STATUS, statusReport, writeHandoff } from './commands'
 import { contentReason, countUnmarked, isFired, judgeContent, lowered, rulesFor } from './contentrules'
@@ -1188,6 +1189,15 @@ export const register: Register = on => {
     }
     const cfg = policy.cfg
     const loop = await save($, at.root, before => ({ ...before, verify: { ...before.verify, rounds: 0, blockedTree: null }, blocked: null, refusals: { rule: '', count: 0 } }))
+    // What the person asked for is kept with the change (specs/request-coverage): written here and nowhere else.
+    // Whether a change is open is read from the tree as it stands now, so a change that shipped starts a new set.
+    // A tree that could not be read (the look failed, or git gave no tree) never does: the kept messages stand (review finding F7).
+    const seen = await refresh($, at, cfg).catch(() => null)
+    const isChangeOpen = isOpenAt((seen?.loop ?? loop).changed, seen !== null && seen.snap.tree !== null, loop.asks ?? [])
+    const ask = askOf(e.text, await $.clock.now(), isChangeOpen)
+    if (ask !== null) {
+      await save($, at.root, before => ({ ...before, asks: keptAsks(before.asks ?? [], ask) }))
+    }
     // Work modes: the person's own words weigh the modes, and a suggestion waiting is asked now, while the person is here.
     await weigh($, at, cfg, ownWords(e.text)).catch(() => undefined)
     await notePlanCommits($, at, cfg).catch(() => undefined)
