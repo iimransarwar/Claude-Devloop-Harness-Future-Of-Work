@@ -5,11 +5,12 @@
 // findings.ts; this file does the work.
 
 import type { Deferred, Finding, Loop, ReviewAgent, Tier } from '../types'
+import { requestFile } from './asks'
 import type { Config, Reviewer } from './config'
 import { baseFile } from './evidence'
 import {
   addToBacklog, afterFix, closeGone, formatFinding, openBlocking, parseReview, restatePrompt, reviewPrompt, roundHeader, settleRound, toDeferred,
-  unreadable, unverifiedBlocking, wouldBlock,
+  unreadable, unverifiedBlocking, wouldBlock, REQUEST_FILE,
 } from './findings'
 import type { Answer, Parsed } from './findings'
 import { cycleSummary } from './findings'
@@ -235,6 +236,8 @@ export async function startReview($: Engine, at: Place, isAuto: boolean, isPerso
   const promptFor = (name: string, one: Reviewer | null): string => reviewPrompt({
     brief: [isFast && one === null ? `${briefOf(one)}\n\n${FAST_BRIEF}` : briefOf(one), modeBrief].filter(part => part !== '').join('\n\n'), reviewMd, spec: loop.spec, base: snap.base, diff, tier, changed: loop.changed, untracked, checks, tests, round, maxRounds: cfg.maxReviewRounds,
     open: loop.findings.filter(each => each.status === 'open' && each.route === 'fix' && recheckedBy(each) === name), nextId, delta,
+    // What the person asked for goes to the general reviewer alone (specs/request-coverage); a specialist keeps to its own brief.
+    asks: one === null ? loop.asks ?? [] : [],
   })
   const spawn = async (name: string, one: Reviewer | null): Promise<string | { deny: string }> => {
     const model = isFast && name === 'general' ? (cfg.fastReview.model ?? modelOf(cfg, name)) : modelOf(cfg, name)
@@ -296,10 +299,18 @@ export async function startReview($: Engine, at: Place, isAuto: boolean, isPerso
   return `Review round ${round} of ${cfg.maxReviewRounds} started in a fresh context${named}. Its verdict will show in the Dev loop pane.`
 }
 
-/** Reads the files findings cite, as the reviewed tree has them, for their quotes; a path outside the repository or a secret is never read. */
-async function readCited($: Engine, at: Place, cfg: Config, files: readonly string[]): Promise<Record<string, string | null>> {
+/**
+ * Reads the files findings cite, as the reviewed tree has them, for their quotes; a path outside the repository or a secret is never read.
+ * `REQUEST` is no file on disk: it is what the person asked for, as the loop kept it, and only for a change with no spec (specs/request-coverage).
+ */
+async function readCited($: Engine, at: Place, cfg: Config, files: readonly string[], loop: Pick<Loop, 'spec' | 'asks'>): Promise<Record<string, string | null>> {
   const out: Record<string, string | null> = {}
+  const asked = loop.spec === null ? requestFile(loop.asks ?? []) : ''
   for (const file of [...new Set(files)].slice(0, 80)) {
+    if (file === REQUEST_FILE) {
+      out[file] = asked === '' ? null : asked
+      continue
+    }
     const rel = file === '' ? null : relative(at.root, at.root, file)
     const path = `${at.root}/${rel ?? ''}`
     out[file] = rel === null || rel === '' || isSecret(rel, cfg) || !(await $.fs.exists(path).catch(() => false)) ? null : await $.fs.read(path).catch(() => null)
@@ -355,7 +366,7 @@ async function finishShadow($: Engine, at: Place, cfg: Config, agentId: string, 
   }
   const parsed = parseReview(answer)
   if (parsed.verdict !== null) {
-    const files = await readCited($, at, cfg, parsed.findings.map(raw => raw.file))
+    const files = await readCited($, at, cfg, parsed.findings.map(raw => raw.file), loop)
     await countShadow($, at, agent.name, parsed, tierFor(loop, cfg), files, openBlocking(loop.findings, 'general').length > 0)
   }
   await save($, at.root, before => ({ ...before, review: { ...before.review, agents: before.review.agents.map(one => (one.agentId === agentId ? { ...one, answer: '' } : one)) } }))
@@ -410,7 +421,7 @@ export async function finishReview($: Engine, at: Place, agentId: string, answer
     return
   }
   const parsed = parseReview(answer)
-  const why = agent.isRetry ? null : restateReason(parsed, tierFor(started, cfg), await readCited($, at, cfg, parsed.findings.map(raw => raw.file)), started.findings)
+  const why = agent.isRetry ? null : restateReason(parsed, tierFor(started, cfg), await readCited($, at, cfg, parsed.findings.map(raw => raw.file), started), started.findings)
   if (why !== null) {
     const model = modelOf(cfg, agent.name)
     const again = await $.agent.spawn({
@@ -494,7 +505,7 @@ async function settle($: Engine, at: Place, cfg: Config, loop: Loop, snap: Snaps
     ...loop.findings.filter(one => one.status === 'open').map(one => one.file),
     ...backlog.filter(one => one.status === 'open').map(one => one.file),
   ].filter(file => file !== '')
-  const files = await readCited($, at, cfg, cited)
+  const files = await readCited($, at, cfg, cited, loop)
   const settled = settleRound({ round, tier, prior: loop.findings, answers, files, ran: loop.review.agents.map(one => one.name), isScoped: loop.review.isScoped === true })
   let findings = settled.findings
   // What the harness could not read, even restated, goes to a person: it never counts as a pass.
@@ -682,7 +693,7 @@ export async function resolveFinding($: Engine, at: Place, id: string, text: str
 export async function findingsReport($: Engine, at: Place, cfg: Config, isPerson = false): Promise<string> {
   const loop = await loopOf($)
   const stored = ((await $.store.get(`deferred:${at.root}`)) as Deferred[] | undefined) ?? []
-  const files = await readCited($, at, cfg, stored.filter(one => one.status === 'open').map(one => one.file))
+  const files = await readCited($, at, cfg, stored.filter(one => one.status === 'open').map(one => one.file), loop)
   const backlog = closeGone(stored, files)
   if (JSON.stringify(backlog) !== JSON.stringify(stored)) {
     await $.store.set(`deferred:${at.root}`, backlog)

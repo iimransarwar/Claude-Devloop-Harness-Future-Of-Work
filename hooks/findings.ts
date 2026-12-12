@@ -3,7 +3,9 @@
 // lifecycle across rounds, the deferred backlog, and the words of the
 // reviewer's prompt. Nothing here touches `$`; review.ts does the work.
 
-import type { Deferred, Finding, Route, Severity, Tier } from '../types'
+import type { Ask, Deferred, Finding, Route, Severity, Tier } from '../types'
+
+import { requestFile } from './asks'
 
 export const SEVERITIES: readonly Severity[] = ['critical', 'high', 'medium', 'low', 'nit']
 
@@ -571,6 +573,7 @@ Add \`| pre_existing\` when the problem is in code this change did not touch (it
 - For each open finding you were given, write \`F<n> | resolved\` when the change now handles it, or report it again with the same F<n> when it does not.
 - Say how you know: start the evidence with \`inferred:\` when you reasoned to the problem without seeing it in the code or a result (it goes to a person, never blocks by itself). A claim that something is absent names where you looked ("searched src/ for retries").
 - Which severities block depends on the change's risk; the harness decides the outcome from the findings. Your verdict line is your summary.
+- When the facts give what the person asked for, check the change against it. For each thing asked for that the change does not do, or does only in part, write one finding line with \`REQUEST:<line>\` as the file and line, their words at that line as the quote, what is missing as the problem and where you looked as the evidence: severity high when it is missing, medium when it is partial. It goes to the person as a decision, never to the builder. Raise none for a message that only answers the agent's question, or for something a later message withdrew.
 
 Do not report: style, naming or formatting; matters of taste; anything you could not confirm by opening the file; problems in code this change did not touch, unless marked pre_existing; requests for more tests or guards on a property a test already shows in both directions.
 
@@ -605,10 +608,20 @@ export type PromptFacts = {
   delta?: string | null
   /** Changed files git does not track yet: in the diff, but not committed (they may predate the change). */
   untracked?: readonly string[]
+  /**
+   * What the person asked for, as the harness kept it (specs/request-coverage):
+   * given to the general reviewer of a change with no spec, which cites a
+   * line of it as `REQUEST:<line>`. A spec is the requirement, so with one
+   * these are left out.
+   */
+  asks?: readonly Ask[]
 }
 
 /** devloop's own files: the harness's policy and records, judged by a person, never the change's code. */
 export const HARNESS_FILES = /^(?:devloop\.json|REVIEW\.md|AGENTS\.md|evals\/|\.claude\/|\.devloop\/)/
+
+/** What the reviewer is told above the person's kept messages, each line numbered as `REQUEST:<line>` cites it. */
+const ASKED_BRIEF = 'What the person asked for, as the harness kept it (the builder did not write this). The first message is usually the request; a later one may answer the agent\'s question or ask for something new: judge which. Cite a line of it as `REQUEST:<line>`.'
 
 /** The most of the diff since the last round a scoped prompt carries; past it, the files are named and the whole diff read. */
 export const DELTA_CHARS = 60_000
@@ -629,13 +642,16 @@ export function scopedBrief(round: number): string {
  * findings are listed as facts to re-check, in the format.
  */
 export function reviewPrompt(facts: PromptFacts): string {
+  const asked = facts.spec === null ? requestFile(facts.asks ?? []) : ''
   const task = [
     '## Task',
     facts.brief,
     facts.reviewMd !== null
       ? `REVIEW.md as the base branch has it (a copy in the working tree is ignored, so a change cannot rewrite its own review):\n\n${facts.reviewMd.trim()}`
       : 'The base branch has no REVIEW.md: use this brief alone.',
-    facts.spec === null ? 'There is no spec: this is a small fix; judge the diff on its own terms.' : `The spec is specs/${facts.spec}/SPEC.md and specs/${facts.spec}/features.json.`,
+    facts.spec !== null ? `The spec is specs/${facts.spec}/SPEC.md and specs/${facts.spec}/features.json.`
+      : asked === '' ? 'There is no spec: this is a small fix; judge the diff on its own terms.'
+        : 'There is no spec: judge the diff on its own terms, and against what the person asked for (their messages are under Current facts).',
     `The change is measured from base commit ${facts.base ?? 'unknown'}.`,
   ].join('\n\n')
   const blocking = BLOCKS[facts.tier].join(', ')
@@ -657,6 +673,7 @@ export function reviewPrompt(facts: PromptFacts): string {
     `Risk tier: ${facts.tier}. At this tier these severities block: ${blocking}.`,
     `Changed files (${facts.changed.length}): ${facts.changed.slice(0, 60).join(', ')}${facts.changed.length > 60 ? ', …' : ''}`,
     ...untrackedLines(facts.changed, facts.untracked ?? []),
+    ...(asked === '' ? [] : [`${ASKED_BRIEF}\n\n${asked.split('\n').map((line, index) => `${index + 1}| ${line}`).join('\n')}`]),
     'You run nothing: the harness ran the checks, and their results are below. Judge from the diff, the code and these results.',
     ...(facts.tests === undefined ? [] : [facts.tests.length > 0 ? `Tests on this tree (from the harness):\n${facts.tests.map(one => `  ${one}`).join('\n')}` : 'Tests on this tree: none set.']),
     `This is round ${facts.round} of ${facts.maxRounds}.`,
