@@ -8,7 +8,7 @@ import type { Config } from './config'
 import { claimKey, lapsed, releasedAtEnd, remaining, renew, RENEW_EVERY_MS, seatOf, take, without } from './claims'
 import type { Claim, Claims, Taken } from './claims'
 import {
-  ceilingText, cleanUntrusted, distilledLog, EMPTY_FOLLOWUPS, followStep, mayWatchAgain, needsBuilder, newWatch, parseChecks, parsePrView, PR_CHECK_FIELDS, PR_VIEW_FIELDS, rewatch, runIdOf, toastText, wakeText,
+  ceilingText, cleanUntrusted, distilledLog, followKey, followStep, followupsIn, mayWatchAgain, needsBuilder, newWatch, parseChecks, parsePrView, PR_CHECK_FIELDS, PR_VIEW_FIELDS, rewatch, runIdOf, toastText, wakeText,
   WAKE_MAX_CHECKS,
 } from './followup'
 import type { Followups, PrView, Step } from './followup'
@@ -222,12 +222,8 @@ export async function ghStatus($: Engine, at: Place): Promise<'ok' | 'missing' |
   return ghState
 }
 
-const followKey = (root: string): string => `followups:${root}`
-
 async function followupsOf($: Engine, root: string): Promise<Followups> {
-  const kept = (await $.store.get(followKey(root))) as Followups | undefined
-
-  return kept === undefined || !Array.isArray(kept.watches) ? EMPTY_FOLLOWUPS : kept
+  return followupsIn(await $.store.get(followKey(root)))
 }
 
 /** A repository's watches as kept, for /devloop followups. */

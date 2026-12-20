@@ -120,6 +120,7 @@ var DEFAULTS = {
   testing: { scope: "targeted" },
   learning: { auto: "trial", repeats: 3, promoteHits: 3, maxTrial: 20, maxRuns: 3, at: "close" },
   library: { save: "auto" },
+  elicitation: { start: "on", offers: "on" },
   modes: { auto: "apply", plans: ["docs/**/plans/*.md", "plans/*.md", "PLAN.md"], migrations: ["**/migrations/**", "**/migrate/**", "**/*.sql"], references: ["reference/**"], modelCalls: 10, relaxable: ["docs", "spike", "light"] }
 };
 var BUILTIN_SECRETS = [
@@ -671,6 +672,28 @@ function library(v, errors) {
   errors.push('library.save: expected "auto" or "off"; using "off"');
   return { save: "off" };
 }
+function elicitation(v, errors) {
+  if (v === undefined) {
+    return DEFAULTS.elicitation;
+  }
+  if (!isObject(v)) {
+    errors.push('elicitation: expected { "start": "on" | "off", "offers": "on" | "off" }; using "off"');
+    return { start: "off", offers: "off" };
+  }
+  errors.push(...unknownKeys(v, ["start", "offers"], "elicitation."));
+  const half = (field) => {
+    const one = v[field];
+    if (one === undefined) {
+      return DEFAULTS.elicitation[field];
+    }
+    if (one === "on" || one === "off") {
+      return one;
+    }
+    errors.push(`elicitation.${field}: expected "on" or "off"; using "off"`);
+    return "off";
+  };
+  return { start: half("start"), offers: half("offers") };
+}
 var KNOWN = [
   ...Object.keys(DEFAULTS),
   ...RESERVED,
@@ -783,6 +806,7 @@ function parseConfig(text) {
     testing: testing(raw.testing, errors),
     learning: learning(raw.learning, errors),
     library: library(raw.library, errors),
+    elicitation: elicitation(raw.elicitation, errors),
     modes: modes(raw.modes, errors)
   };
   return { cfg, isParsed: true, errors, unused: [...RESERVED, ...RETIRED].filter((key) => (key in raw)) };
@@ -5238,18 +5262,27 @@ function regressionRow(loop, regressions) {
   }
   return { label, isMet: true, note: `${regressions.length} pass on this tree` };
 }
+function testsCoverage(loop) {
+  const { evidence } = loop;
+  const isExempted = (file) => loop.exemptionsUsed.some((glob) => matches(file, glob));
+  const isAccepted = (file) => (evidence.testsAccepted ?? []).includes(file);
+  return {
+    exempted: evidence.testsChanged.filter(isExempted),
+    accepted: evidence.testsChanged.filter((file) => !isExempted(file) && isAccepted(file)),
+    uncovered: evidence.testsChanged.filter((file) => !isExempted(file) && !isAccepted(file))
+  };
+}
 function testsRow(loop) {
   const label = "Tests unchanged since approval";
   const { evidence } = loop;
   if (evidence.tree !== loop.tree) {
     return { label, isMet: false, note: "not checked on this tree yet: it is checked with verification" };
   }
-  const exempted = (file) => loop.exemptionsUsed.some((glob) => matches(file, glob));
-  const covered = evidence.testsChanged.filter(exempted);
-  const uncovered = evidence.testsChanged.filter((file) => !exempted(file));
+  const { exempted, accepted, uncovered } = testsCoverage(loop);
   const parts = [
     uncovered.length > 0 ? `changed since approval: ${list(uncovered)}` : "no approved test changed",
-    covered.length > 0 ? `changed under a person's exemption: ${list(covered)}` : "",
+    exempted.length > 0 ? `changed under a person's exemption: ${list(exempted)}` : "",
+    accepted.length > 0 ? `accepted by a person after the change: ${list(accepted)}` : "",
     evidence.testsAdded.length > 0 ? `new test files: ${list(evidence.testsAdded)}` : ""
   ];
   return { label, isMet: uncovered.length === 0, note: parts.filter((one) => one !== "").join("; ") };
@@ -5637,6 +5670,8 @@ var AUDIT_ACTIONS = [
   "loop-continued",
   "learned-rule-promoted",
   "learned-rule-dropped",
+  "proposals-handed",
+  "tests-accepted",
   "library-saved",
   "library-save-stopped",
   "library-path-set",
@@ -6406,7 +6441,8 @@ var RESIDUAL_RISKS = [
   { id: "A31", line: "A spec can describe confidential work in words the credential scan does not catch (4.18)" },
   { id: "A32", line: "The library does not judge fit, nor merge a folder two people wrote at once (4.18)" },
   { id: "A33", line: "Two sessions on one repository can lose a record to each other (specs/memory)" },
-  { id: "A34", line: "What the memory gives back is still words: a lesson shared through the library, a quoted check line (specs/memory)" }
+  { id: "A34", line: "What the memory gives back is still words: a lesson shared through the library, a quoted check line (specs/memory)" },
+  { id: "A35", line: "A dialog devloop opens can be answered by habit: a quick yes decides what was not read (specs/elicitation)" }
 ];
 
 // hooks/sandbox.ts

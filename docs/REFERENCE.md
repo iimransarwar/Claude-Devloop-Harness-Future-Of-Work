@@ -663,8 +663,10 @@ stands between the change and shipping:
 - **Spec** and **Features**, while a spec is written and built.
 - **Tests unchanged since approval** (building): test files whose content
   differs from what was approved are listed, and keep the row unmet unless a
-  person's exemption lifted a rule for that edit; new test files are named.
-  With no record of the tests at approval the row is unmet.
+  person's exemption lifted a rule for that edit, or a person accepted the
+  content now there (`/devloop tests accept`, or its dialog); a file that
+  changes again after it was accepted is unmet again. New test files are
+  named. With no record of the tests at approval the row is unmet.
 - **Independent review**, and **Review: <name>** for each blocking
   specialist, on medium and high tiers; at any tier while a blocking finding
   is open, whoever raised it.
@@ -842,6 +844,50 @@ reach the check, and the shell reads no profile or rc file.
 All twelve are registered when the plugin loads, with the same descriptions in
 every session, and deferred behind tool search.
 
+### Dialogs instead of typed commands
+
+A person who has decided something does not type again to make devloop act
+on it (`elicitation` in devloop.json; both halves on by default).
+
+- **A command starts the agent's turn.** A `/devloop` command you type while
+  no turn runs, whose answer hands the agent work (`spec <name>`, `approve`,
+  `allow`, `continue`, `questions close`, `findings resolve`, `learn`,
+  `prune`), starts the agent's turn with that work itself, so you do not
+  type "go". Typed while a turn runs, or with `"start": "off"`, the work is
+  attached to the conversation as before and starts nothing.
+- **Offers.** Where devloop would tell you to type a command, it asks you in
+  a dialog and, on your yes, runs that command as yours, with the command's
+  own checks and dialogs. It asks at your prompt, at the end of a turn it
+  does not block, and when a review round settles, the proposer answers or a
+  watched pull request merges while no turn runs; never at a stop the gate
+  holds, nor at another subagent's turn end. Due together, they are asked in
+  this order:
+
+  | Offer | Asked when | Yes does |
+  | --- | --- | --- |
+  | Cost cap | the session's cap is reached | raises it to twice the cap for this session (`/devloop budget <usd>` sets another amount) |
+  | Loop limit | the branch is at the loop limit | `/devloop continue` with the policy's `loop.failedRounds` |
+  | Checks | the stop gate could not run | `/devloop verify` |
+  | Decisions | a settled review round left findings for you | resolves each with the note `accepted as it is`; a note typed under Other is recorded instead |
+  | Tests | the build changed test files you approved | accepts them as they are now (`/devloop tests accept`) |
+  | Approve | a spec in the spec phase has nothing left to fill in | `/devloop approve`, whose own dialog is the offer (once per spec text) |
+  | Open a spec | the agent proposed one with `devloop_mode` | `/devloop spec <name>`; another name can be typed under Other |
+  | Review | `autoReview` is off and a verified change is not reviewed on its tree | `/devloop review` |
+  | Close | the open change's watched pull request merged | `/devloop done`, with its own dialogs |
+  | Promote | a trial rule reached `promoteHits` | `/devloop rules promote <id>`, whose own dialog is the offer |
+  | Proposals | the proposer's proposals wait (a file and at most 300 characters of text) | hands them to the agent, each exactly as the dialog showed it |
+  | Evals | the model changed and `evals/tasks/` exists | `/devloop eval`, with its own cost dialog |
+
+  The option that relaxes a guard or spends your say (cost cap, loop limit,
+  decisions, tests, proposals) is never first, so Enter never picks it. Each
+  event is asked once: any answer but the yes, a closed dialog or one that
+  fails is kept as no, and the same event is not asked again; a new event
+  (a new cap, a changed spec, a new tree) is. Words another agent wrote
+  (a reason, a finding, a proposal) appear only as quoted data, on one line,
+  cut. Every typed command still works, and every toast and gate note still
+  names it. `"offers": "off"` asks nothing by itself; the residual risk is
+  [A35](RESIDUAL-RISK.md).
+
 ## Commands
 
 Every action below, except `/devloop` itself (status) and `init`, is also a
@@ -862,7 +908,8 @@ start opens it by itself only where it docks as a sidebar (`openPanelAtStart`).
 | `/devloop review` | Start an independent review round. Typed by a person (or Review in the Review tab) once the change's rounds are spent or the review stalled, it asks, and on yes starts a fresh review: round 1 of a new cycle, which re-checks the open findings it carries; the change record counts the earlier rounds too. The agent's is refused. |
 | `/devloop gate` | Prove the gate now and answer with an exit code: 0 green, 1 not. |
 | `/devloop findings` | Review findings: open, the deferred backlog, resolved; for a person also the notes and this change's deferred findings, with their text (what the agent is not shown). |
-| `/devloop findings resolve <id> <note>` | Settle a finding that awaits a person's decision. A person's call. |
+| `/devloop findings resolve <id> <note>` | Settle a finding that awaits a person's decision; the agent is told what was decided. A person's call. |
+| `/devloop tests accept` | Accept the approved test files the build changed, as they are now, after a dialog that names them: the row "Tests unchanged since approval" counts each while its content stays the one accepted. Audited (`tests-accepted`). A person's call. |
 | `/devloop done` | Close the change and reset the loop. A person's call. |
 | `/devloop base [<commit> \| reset]` | What the change is measured from (the blast radius, the risk, the review's diff, the gate). `<commit>`, a commit the branch holds, measures it from there: a long-lived branch, or a feature started from its plan's commit (a plan's ```` ```devloop ```` `base:` is offered here). `reset` goes back to where the branch left the default branch. Earlier commits leave this change's review and gate, so it is a person's call, and audited (`base-set`). |
 | `/devloop continue [n]` | Allow n more failed rounds on this branch after the loop limit stopped the agent (default: the policy's `loop.failedRounds`). A person's call. |
@@ -1037,6 +1084,7 @@ error keeps the gate shut until it is fixed.
 | `learning` | `{ "auto": "trial", "at": "close", "repeats": 3, "promoteHits": 3, "maxTrial": 20, "maxRuns": 3 }` | Learning without being asked. `auto`: `"off"` (nothing by itself; `/devloop learn` as before), `"propose"` (automatic lessons, and a proposer run when a repeat reaches `repeats` occurrences or a change closes with one waiting) or `"trial"` (also: a proposed content rule goes on trial, recording hits and refusing nothing). A trial rule at `promoteHits` hits is offered to you once; at most `maxTrial` trial rules and `maxRuns` proposer runs per session (none while the budget is spent, a review runs, or on a turn no person started). `repeats` and `promoteHits` from 1 to 100. A wrong `auto` is read as `"off"`.  `at`: `"close"` (default) runs the proposer once, when a change closes with `/devloop done`; `"turn"` runs it at the end of turns. |
 | `modes` | `{ "auto": "apply", "plans": ["docs/**/plans/*.md", "plans/*.md", "PLAN.md"], "migrations": ["**/migrations/**", "**/migrate/**", "**/*.sql"], "references": ["reference/**"], "modelCalls": 10, "relaxable": ["docs", "spike", "light"] }` | Work modes. `auto`: what happens to the agent's choice of mode: `"apply"` (the default) makes one that only adds rails at once and asks the person about any other at the end of the turn; `"suggest"` asks about every one; `"off"` leaves modes to `/devloop mode`. `plans`: where a plan with task checkboxes or `### Task N` headings becomes the plan in use, with its progress and its ```` ```devloop ```` block (`verify`, `high`, `maxReviewRounds`; they only tighten; `base` is offered to a person through `/devloop base`). A task counts as done when its boxes are ticked or when a commit whose subject is the message its commit step writes (`git commit -m "..."`, or a code span such as **Step 5: Commit** `` `msg` ``) is on the branch since the base, matched exactly; a plan an earlier version stored is read again for its messages, so work committed in worktrees and cherry-picked counts unticked. `migrations`: files that suggest migration mode. `references`: studied material for reverse engineering (read-only while investigating, and what the clean-room row compares added lines with). `modelCalls`: no longer used since 0.10.0 (the agent decides the mode); still accepted. `relaxable`: the rail-removing modes that may be suggested. |
 | `library` | `{ "save": "auto" }` | The [spec library](#the-spec-library): `"auto"` saves an approved spec to your library when its change closes, and lets `/devloop library save` save it; `"off"` saves nothing of this repository's specs, either way. A wrong value is read as `"off"`. |
+| `elicitation` | `{ "start": "on", "offers": "on" }` | [Dialogs instead of typed commands](#dialogs-instead-of-typed-commands). `start`: a person's command or yes that hands the agent work starts its turn by itself; `"off"` attaches the work for its next turn instead. `offers`: devloop asks in a dialog where it would tell you to type a command, and runs it on your yes; `"off"` asks nothing by itself. A field left out is `"on"`; a value that is not an object turns both off, and a field that is neither `"on"` nor `"off"` is `"off"`, each with an error line in `/devloop doctor`. |
 | `testing` | `{ "scope": "targeted" }` | `"targeted"`: a pass of a check with `when` globs is kept against the content of the files they match (an edit elsewhere does not run it again), and after a failure the failed check runs first. `"full"`: every check on every tree, as before. A wrong value is read as `"full"`. |
 | `tasks` | `{ "integrate": "off" }` | The `.tasks` convention at the edges: `"observe"` records what its rules would refuse, `"enforce"` holds them. Active only where the repository has a `.tasks/` tree declaring `version: 2` and the `tasks` command is on the PATH. A wrong value stays `"off"`. |
 

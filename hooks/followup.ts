@@ -59,6 +59,13 @@ export type Followups = { watches: Watch[]; polls: number }
 
 export const EMPTY_FOLLOWUPS: Followups = { watches: [], polls: 0 }
 
+/** Where a repository's watches are kept in `$.store`. */
+export const followKey = (root: string): string => `followups:${root}`
+
+/** The watches as stored; a record without a list of watches, or none, reads as none. */
+export const followupsIn = (kept: unknown): Followups =>
+  kept === undefined || kept === null || !Array.isArray((kept as Partial<Followups>).watches) ? EMPTY_FOLLOWUPS : (kept as Followups)
+
 /** A comment or review on the pull request: untrusted text from a named person. */
 export type Remark = { id: string; author: string; body: string; state: string | null }
 

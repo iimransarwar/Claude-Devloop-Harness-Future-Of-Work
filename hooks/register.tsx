@@ -76,7 +76,7 @@ import { finishesTask, isTaskStatePath, sessionCheckProblems, tasksEditRefusalOf
 import type { TasksFacts } from './tasks'
 import {
   abandonStale, activityOf, addOpenQuestion, attributionAllNow, foldEarlierSession, runningOf, brief, bump, cacheOf, recordLesson, checkReviewDiff, currentBranch, envFor, factsOf, filesUnder, unsavedUnder, forget, git, heldMainRoot, heldPolicy, coverageNow, locate, look, loopOf, markError,
-  memoryNow, metrics, modeInForce, modeOf, note, outputPath, policyInForce, questionsOf, readFeatures, record, rememberDeadEnd, refresh, remoteOf, restore, runFeatures, save, saveCache, sectionOf,
+  memoryNow, metrics, modeInForce, modeOf, note, outputPath, policyInForce, questionsOf, readFeatures, record, rememberDeadEnd, refresh, remoteOf, restore, runFeatures, save, saveCache, saveOffers, sectionOf,
   setActivity, setSection, settingsDraftOf, snapshot, snapshotInForce, setTab, stateDirOf, stateRootOf, realRootOf, tabOf, tasksFactsOf, updateSettingsDraft, verifyNow, withGlobs, withSnapshot, placesOf, judgeFeatureCheck,
 } from './state'
 import type { Engine, Place } from './state'
@@ -1200,6 +1200,13 @@ export const register: Register = on => {
         await $.store.set(`model:${at.root}`, model)
         if (known !== undefined) {
           $.ui.toast(`devloop: the model changed (${known} to ${model}). Run /devloop eval, then /devloop prune.`, { timeoutMs: 12_000 })
+          // The eval offer (specs/elicitation) asks about this change until it is answered; a second change before that keeps the first model it changed from.
+          const now = await $.clock.now().catch(() => 0)
+          await saveOffers($, at.root, before => {
+            const from = before.model?.from ?? known
+
+            return { ...before, model: from === model ? null : { from, to: model, at: now } }
+          }).catch(() => undefined)
         }
       }
     }

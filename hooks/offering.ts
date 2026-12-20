@@ -10,15 +10,15 @@ import type { Loop } from '../types'
 import { EMPTY_LEARNED } from './autolearn'
 import { command } from './commands'
 import type { Config } from './config'
-import { followupsFor } from './coord'
+import { followKey, followupsIn } from './followup'
 import { audit, personsCommand } from './journal'
 import { handProposals, learnedNow } from './learner'
-import { budgetText, dueOffers, offersKey, offersOf, proposalsText, settledText, specSlug, verifyFailedText, withAnswer } from './offers'
-import type { Offer, OfferFacts, OfferKind, Offers } from './offers'
+import { acceptedText, budgetText, dueOffers, proposalsText, settledText, specSlug, verifyFailedText, withAnswer } from './offers'
+import type { Offer, OfferFacts, OfferKind } from './offers'
 import { firstLine } from './records'
 import type { Actor } from './records'
 import { resolveFinding } from './review'
-import { loopOf, policyInForce, save, specDir } from './state'
+import { acceptTests, loopOf, offersNow, policyInForce, save, saveOffers, specDir } from './state'
 import type { Engine, Place } from './state'
 
 /**
@@ -89,19 +89,6 @@ async function handOver($: Engine, cfg: Config, text: string): Promise<void> {
 /** Who an offer's own audit lines name: the person, through an offer. */
 const OFFER_ACTOR: Actor = { kind: 'person', name: 'offer' }
 
-/** The repository's offers record as kept (`offers:<root>`). */
-export async function offersNow($: Engine, root: string): Promise<Offers> {
-  return offersOf(await $.store.get(offersKey(root)).catch(() => undefined))
-}
-
-/** Changes the offers record. */
-export async function saveOffers($: Engine, root: string, change: (offers: Offers) => Offers): Promise<Offers> {
-  const next = change(await offersNow($, root))
-  await $.store.set(offersKey(root), next)
-
-  return next
-}
-
 /** Keeps an event's answer; a failure to keep it is logged, and the safe point still asks the event only once. */
 async function keep($: Engine, root: string, kind: OfferKind, key: string, isYes: boolean): Promise<void> {
   const now = await $.clock.now().catch(() => 0)
@@ -127,7 +114,7 @@ async function specFilesOf($: Engine, at: Place, loop: Loop): Promise<{ text: st
 async function factsNow($: Engine, at: Place, cfg: Config, branch: string | null | undefined): Promise<OfferFacts> {
   const loop = await loopOf($)
   const offers = await offersNow($, at.root)
-  const watches = (await followupsFor($, at.root).catch(() => null))?.watches ?? []
+  const watches = followupsIn(await $.store.get(followKey(at.root)).catch(() => undefined)).watches
 
   return {
     loop,
@@ -258,6 +245,8 @@ async function onYes($: Engine, at: Place, cfg: Config, point: SafePoint, offer:
 
       return { text: budgetText(usd), running: null }
     }
+    case 'continue':
+      return { text: contextOf(await asPerson($, `continue ${offer.data.n}`, turnId)), running: null }
     case 'verify':
       return startedOr($, cfg, point, async () => {
         const said = (await asPerson($, 'verify', turnId)).text ?? ''
@@ -283,11 +272,40 @@ async function onYes($: Engine, at: Place, cfg: Config, point: SafePoint, offer:
 
       return settled.length === 0 ? NOTHING : { text: settledText(settled, note), running: null }
     }
+    case 'tests': {
+      // What is accepted is the content at the moment of the yes, hashed now, of the files the dialog counted.
+      const accepted = await acceptTests($, at, cfg, offer.data.files)
+      if (accepted.length === 0) {
+        $.ui.toast('devloop: No approved test file has changed.', { timeoutMs: 12_000 })
+
+        return NOTHING
+      }
+      await audit($, at.root, 'tests-accepted', OFFER_ACTOR, accepted.join(', '), (await loopOf($)).tree)
+      $.ui.toast(`devloop: ${acceptedText(accepted)}`, { timeoutMs: 12_000 })
+
+      return NOTHING
+    }
     case 'open-spec': {
       const name = typed === null ? offer.data.name : specSlug(typed)
 
       return { text: contextOf(await asPerson($, `spec ${name}`, turnId)), running: null }
     }
+    case 'review':
+      await asPerson($, 'review', turnId)
+
+      return NOTHING
+    case 'done':
+      // Its own dialogs follow (the gate's, the attestation): a no to them keeps this yes, and the typed command remains.
+      await asPerson($, 'done', turnId)
+
+      return NOTHING
+    case 'eval':
+      // Its own confirmation, with the projected cost, follows.
+      return startedOr($, cfg, point, async () => {
+        await asPerson($, 'eval', turnId)
+
+        return null
+      })
     case 'proposals': {
       const marked = await handProposals($, at.root, offer.data.ids, await $.clock.now().catch(() => 0))
       if (marked.length === 0) {

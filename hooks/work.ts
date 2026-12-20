@@ -8,11 +8,10 @@ import type { Config } from './config'
 import { confirm } from './journal'
 import { depthNamed, depthOf, depthSwitchEffects, DOC_FILE, isDepthRelaxing, withRails, HOTFIX_LIMIT, isDepth, MAIN_ONLY, reproductionAfter, MODE_NAMES, MODES, modeNamed, modesLabel, modesOf, ownWork, planProgress, readPlan, scoreModes, signalsOf, suggestMode, suggestionText, withCommits, workLabel, workOf } from './modes'
 import { isAnswered, specNameOf } from './offers'
-import { offersNow, saveOffers } from './offering'
 import { matchesAny } from './rules'
 import { PLAN_COMMITS } from './scripts'
 import { approvers, tierFor } from './gate'
-import { baseFor, git, loopOf, note, policyInForce, record, save } from './state'
+import { baseFor, git, loopOf, note, offersNow, policyInForce, record, save, saveOffers } from './state'
 import type { Engine, Place } from './state'
 
 function hashOf(text: string): string {

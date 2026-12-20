@@ -54,6 +54,7 @@
         "learned-rule-promoted",
         "learned-rule-dropped",
         "proposals-handed",
+        "tests-accepted",
         "library-saved",
         "library-save-stopped",
         "library-path-set",

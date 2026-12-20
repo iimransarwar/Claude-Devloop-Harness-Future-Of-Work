@@ -521,9 +521,27 @@ function regressionRow(loop: Loop, regressions: readonly [string, Loop['regressi
 }
 
 /**
+ * The approved test files the evidence names as changed, by what covers
+ * each: a person's exemption that an edit used, a person's acceptance of the
+ * content now there (specs/elicitation), or nothing.
+ */
+export function testsCoverage(loop: Pick<Loop, 'evidence' | 'exemptionsUsed'>): { exempted: string[]; accepted: string[]; uncovered: string[] } {
+  const { evidence } = loop
+  const isExempted = (file: string): boolean => loop.exemptionsUsed.some(glob => matches(file, glob))
+  const isAccepted = (file: string): boolean => (evidence.testsAccepted ?? []).includes(file)
+
+  return {
+    exempted: evidence.testsChanged.filter(isExempted),
+    accepted: evidence.testsChanged.filter(file => !isExempted(file) && isAccepted(file)),
+    uncovered: evidence.testsChanged.filter(file => !isExempted(file) && !isAccepted(file)),
+  }
+}
+
+/**
  * "Tests unchanged since approval": the test files whose content differs
- * from what the person approved. Met when none differs, or a person's
- * exemption covered each edit; new test files are allowed and named.
+ * from what the person approved. Met when none differs, or each edit was
+ * covered by a person's exemption or accepted by a person afterwards; new
+ * test files are allowed and named.
  */
 function testsRow(loop: Loop): Check {
   const label = 'Tests unchanged since approval'
@@ -531,12 +549,11 @@ function testsRow(loop: Loop): Check {
   if (evidence.tree !== loop.tree) {
     return { label, isMet: false, note: 'not checked on this tree yet: it is checked with verification' }
   }
-  const exempted = (file: string): boolean => loop.exemptionsUsed.some(glob => matches(file, glob))
-  const covered = evidence.testsChanged.filter(exempted)
-  const uncovered = evidence.testsChanged.filter(file => !exempted(file))
+  const { exempted, accepted, uncovered } = testsCoverage(loop)
   const parts = [
     uncovered.length > 0 ? `changed since approval: ${list(uncovered)}` : 'no approved test changed',
-    covered.length > 0 ? `changed under a person's exemption: ${list(covered)}` : '',
+    exempted.length > 0 ? `changed under a person's exemption: ${list(exempted)}` : '',
+    accepted.length > 0 ? `accepted by a person after the change: ${list(accepted)}` : '',
     evidence.testsAdded.length > 0 ? `new test files: ${list(evidence.testsAdded)}` : '',
   ]
 

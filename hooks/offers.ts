@@ -7,6 +7,8 @@ import type { Loop } from '../types'
 import type { Learned } from './autolearn'
 import type { Config } from './config'
 import type { Watch } from './followup'
+import { isCapSpent, isStallSpent, testsCoverage, tierFor } from './gate'
+import { isAtLimit, limitOn } from './limits'
 import { digest } from './output'
 import { specProblems } from './spec'
 
@@ -114,6 +116,23 @@ export const proposalsText = (lines: readonly string[]): string =>
     'A file that is a person\'s to edit (devloop.json, REVIEW.md, .claude/, evals/, git hooks or config) is not yours: give the person the exact text for it instead.',
   ].join('\n')
 
+/** The yes of the tests offer and of `/devloop tests accept`'s confirmation. */
+export const ACCEPT_TESTS = 'Accept the changes'
+
+/** At most this many test files are named in the tests dialog. */
+const NAMED_TESTS = 8
+
+/** The tests dialog's question, the offer's and `/devloop tests accept`'s: the changed files, the first eight named. */
+export function testsQuestion(files: readonly string[]): string {
+  const named = `${files.slice(0, NAMED_TESTS).join(', ')}${files.length > NAMED_TESTS ? ` and ${files.length - NAMED_TESTS} more` : ''}`
+
+  return `The build changed ${files.length} test file${files.length === 1 ? '' : 's'} you approved: ${named}. Accept what changed? Read the test diff first.`
+}
+
+/** What a person is told once changed test files are accepted. */
+export const acceptedText = (files: readonly string[]): string =>
+  `Accepted: ${files.join(', ')}. The row "Tests unchanged since approval" counts them while they stay as they are.`
+
 /** The proposer's text longer than this is not offered: /devloop learn still lists it. */
 export const PROPOSAL_TEXT_MAX = 300
 
@@ -140,15 +159,23 @@ export type OfferFacts = {
 /** What each kind's yes needs beside its key, fixed when the offer is worded, so the yes does what the dialog said. */
 export type OfferData = {
   budget: { cap: number; raised: number }
+  /** How many more failed rounds the dialog offers. */
+  continue: { n: number }
   verify: Record<string, never>
   /** The findings shown, every one that waited on a person. */
   decisions: { ids: string[] }
+  /** The changed test files the dialog counts: a yes accepts no other. */
+  tests: { files: string[] }
   approve: { name: string }
   /** The name suggested. */
   'open-spec': { name: string }
+  review: Record<string, never>
+  /** The merged pull request. */
+  done: { pr: number }
   promote: { id: string }
   /** The proposals shown, and each one's line as the dialog showed it. */
   proposals: { ids: string[]; lines: string[] }
+  eval: Record<string, never>
 }
 
 /**
@@ -182,6 +209,19 @@ const DUE: { [K in keyof OfferData]: Due<K> } = {
       options: [NOT_NOW, 'Raise the cap'], yes: 'Raise the cap',
     }
   },
+  continue: ({ loop, cfg, branch }) => {
+    const limit = limitOn(loop.limit, branch)
+    const n = cfg.loop.failedRounds
+    if (n === 0 || !isAtLimit(limit, cfg)) {
+      return null
+    }
+
+    return {
+      kind: 'continue', key: `${branch ?? ''}:${limit.failed}`, dialog: 'own', data: { n },
+      question: `The loop limit is reached: ${limit.failed} failed round${limit.failed === 1 ? '' : 's'} on ${branch ?? 'this detached head'} without a person. Allow ${n} more?`,
+      options: [NOT_NOW, `Allow ${n} more`], yes: `Allow ${n} more`,
+    }
+  },
   verify: ({ loop }) => {
     if (loop.verify.status !== 'error') {
       return null
@@ -211,6 +251,22 @@ const DUE: { [K in keyof OfferData]: Due<K> } = {
       options: [NOT_NOW, 'Accept as they are'], yes: 'Accept as they are',
     }
   },
+  // From the names the evidence of this tree holds: nothing is hashed until a yes.
+  tests: ({ loop }) => {
+    if (loop.phase !== 'build' || loop.evidence.tree !== loop.tree) {
+      return null
+    }
+    const files = [...testsCoverage(loop).uncovered].sort()
+    if (files.length === 0) {
+      return null
+    }
+    const accepted = loop.testsAccepted ?? {}
+
+    return {
+      kind: 'tests', key: digest(files.map(file => `${file} ${accepted[file] ?? '-'}`).join('\n')).slice(0, 12), dialog: 'own', data: { files },
+      question: testsQuestion(files), options: [NOT_NOW, ACCEPT_TESTS], yes: ACCEPT_TESTS,
+    }
+  },
   approve: ({ loop, spec }) => {
     if (loop.phase !== 'spec' || loop.spec === null || spec === null || specProblems(spec.features, spec.text).length > 0) {
       return null
@@ -231,6 +287,31 @@ const DUE: { [K in keyof OfferData]: Due<K> } = {
       kind: 'open-spec', key: proposed.name, dialog: 'own', data: { name: proposed.name },
       question: `The builder proposes a spec before this work: ${oneLine(proposed.why, 200).replace(/\.+$/, '')}. Open a spec named "${proposed.name}"? Until you approve it, only its folder and test files change. Another name can be typed under Other.`,
       options: ['Open the spec', NOT_NOW], yes: 'Open the spec',
+    }
+  },
+  // Only a review "autoReview" off left unstarted: a spent or stalled review keeps its typed command, whose dialog exists.
+  review: ({ loop, cfg, branch }) => {
+    const isVerified = loop.verify.status === 'pass' && loop.verify.tree === loop.tree
+    if (cfg.autoReview !== false || tierFor(loop, cfg) === 'none' || !isVerified || loop.review.status !== 'none' || isCapSpent(loop.review, cfg) || isStallSpent(loop.review) || isAtLimit(limitOn(loop.limit, branch), cfg)) {
+      return null
+    }
+
+    return {
+      kind: 'review', key: `${loop.tree ?? ''}:manual`, dialog: 'own', data: {},
+      question: 'This change is verified but not reviewed on this tree, and "autoReview" is off. Start a review round?',
+      options: ['Start the review', NOT_NOW], yes: 'Start the review',
+    }
+  },
+  done: ({ loop, cfg, watch, branch }) => {
+    const isOpen = tierFor(loop, cfg) !== 'none' || loop.phase !== 'idle'
+    const startedAt = loop.tally.startedAt
+    if (!isOpen || watch === null || watch.ended !== 'merged' || watch.branch !== branch || (startedAt !== null && (watch.endedAt === null || watch.endedAt < startedAt))) {
+      return null
+    }
+
+    return {
+      kind: 'done', key: String(watch.pr), dialog: 'own', data: { pr: watch.pr },
+      question: `Pull request #${watch.pr} is merged. Close the change?`, options: ['Close the change', NOT_NOW], yes: 'Close the change',
     }
   },
   proposals: ({ learned }) => {
@@ -260,6 +341,18 @@ const DUE: { [K in keyof OfferData]: Due<K> } = {
     return rule === undefined ? null : {
       kind: 'promote', key: rule.id, dialog: 'command', data: { id: rule.id },
       question: `Promote trial rule ${rule.id} to blocking (refuse) on this machine?`, options: ['Promote it', 'Keep it on trial'], yes: 'Promote it',
+    }
+  },
+  eval: ({ offers, hasEvalTasks }) => {
+    const changed = offers.model
+    if (changed === null || !hasEvalTasks) {
+      return null
+    }
+
+    return {
+      kind: 'eval', key: `${changed.from}>${changed.to}`, dialog: 'own', data: {},
+      question: `The model changed (${changed.from} to ${changed.to}). Run the eval suite now, so what the old model needed can be pruned?`,
+      options: ['Run the evals', NOT_NOW], yes: 'Run the evals',
     }
   },
 }

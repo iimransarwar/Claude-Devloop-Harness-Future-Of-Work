@@ -372,3 +372,18 @@ fails when this file names an id that constant lacks.
   wrote to read as an instruction still reaches the builder. Nothing a
   reviewer, a proposer or a subagent wrote is recalled, and a lesson only
   from a person.
+- **A35. A dialog devloop opens can be answered by habit**
+  (specs/elicitation). Where devloop once told the person to type a command
+  (approve the spec, settle a finding, raise the cost cap, allow more failed
+  rounds, accept changed tests, close the change), it asks them in a dialog
+  at a prompt, a turn's end or an idle event, and runs that key on their
+  yes. A dialog only the person at the session can answer is the person's
+  key, but a quick yes still decides what was not read: a spec approved
+  unread, a finding accepted as it is, a proposer's text handed to the
+  builder. The option that relaxes a guard or spends the person's say is
+  never first, so Enter never picks it; each event is asked once, and a
+  dialog that fails or is closed is a no; words another agent wrote are
+  shown as quoted data, cut. The control is the policy:
+  `"elicitation": { "offers": "off" }` asks nothing by itself, and
+  `"start": "off"` starts no turn after a person's command or yes. Every
+  typed command still works as before.

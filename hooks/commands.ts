@@ -37,8 +37,8 @@ import { candidateContext, checklistsCommand, selectedLists } from './checklists
 import { historyOf, taskFiles } from './evals'
 import { assumptionsOf, designNotes, parseFeatures, readyFeatures, specProblems, unmappedCriteria } from './spec'
 import {
-  attributionAllNow, attributionOf, brief, bump, cacheOf, clearKept, credentialNames, factsOf, fingerprintOf, git, judgeFeatureCheck, ledger, locate, tasksFactsOf, tasksProbe,
-  heldPolicy, metrics, note, policyInForce, questionsOf, record, refresh, run, save, saveCache, saveQuestions, snapshot, specDir,
+  acceptableNow, acceptTests, attributionAllNow, attributionOf, brief, bump, cacheOf, clearKept, credentialNames, factsOf, fingerprintOf, git, judgeFeatureCheck, ledger, locate, tasksFactsOf, tasksProbe,
+  heldPolicy, metrics, note, offersNow, policyInForce, questionsOf, record, refresh, run, save, saveCache, saveOffers, saveQuestions, snapshot, specDir,
   stateDirOf, stateRootOf, realRootOf, sweepCapped, sweepSpecsOf, verifyNow, withSnapshot, FRESH, SWEEP_CAP, loopOf,
 } from './state'
 import type { InForce, RefusedCheck } from './state'
@@ -53,8 +53,7 @@ import { libraryCommand, libraryDoctor, saveLesson, saveSpec } from './librarycm
 import { setup } from './setup'
 import { FEATURES, spec as specFile } from './templates'
 import { modesLabel, promoted } from './modes'
-import { settledText, specSlug } from './offers'
-import { offersNow, saveOffers } from './offering'
+import { ACCEPT_TESTS, acceptedText, NOT_NOW, settledText, specSlug, testsQuestion } from './offers'
 
 export const HELP = `/devloop                 where the change stands and what the gate still needs
 /devloop init            set this repository up for the loop
@@ -79,6 +78,7 @@ export const HELP = `/devloop                 where the change stands and what t
 /devloop allow <glob>    exempt paths from the guards for one turn (this one, if the agent is working)
 /devloop allow --command <exact command>
                          let one exact shell command past the guards for one turn
+/devloop tests accept    accept approved test files the build changed (a person's call)
 /devloop budget <usd>    set a cost cap for this session (an estimate)
 /devloop doctor          audit the setup: context, instructions, skills, isolation, credentials
 /devloop doctor --strict the same, with a non-zero exit code when an error-level item is found (for CI)
@@ -461,8 +461,9 @@ async function approve($: Engine, at: Place, cfg: Config, e: CommandRunInput): P
       approval: { vacuous, infra, lint, unmapped, at: now, ...(refs.length > 0 ? { checklist: { kept: accounted.kept, person: accounted.person, struck: accounted.struck } } : {}) },
       testHashes,
       newTests: [],
-      // An exemption used before approval covers nothing approved after it (B2.1 F12).
+      // An exemption used before approval covers nothing approved after it (B2.1 F12), nor does a change a person accepted.
       exemptionsUsed: [],
+      testsAccepted: {},
     }, 'spec', `spec "${before.spec ?? ''}" approved${vacuous.length > 0 ? ` with ${vacuous.length} vacuous check${vacuous.length === 1 ? '' : 's'}` : ''}`, now),
   )
   const approvedLoop = (await refresh($, at, cfg)).loop
@@ -738,6 +739,35 @@ async function findings($: Engine, at: Place, cfg: Config, words: readonly strin
   await audit($, at.root, 'finding-resolved', actorOf(e), id.toUpperCase(), (await loopOf($)).tree, text.split('\n')[0]?.slice(0, 200) ?? '')
 
   return { text: said, context: [settledText([id.toUpperCase()], text)] }
+}
+
+/**
+ * /devloop tests accept (specs/elicitation): a person accepts the approved
+ * test files the build changed, as they are now, after the tests offer's own
+ * dialog; the row "Tests unchanged since approval" counts each while its
+ * content stays the one accepted. A declined dialog records nothing.
+ */
+async function testsCommand($: Engine, at: Place, cfg: Config, words: readonly string[], e: CommandRunInput): Promise<Answer> {
+  if (!isFromPerson(e)) {
+    return { text: 'Changed tests are accepted by a person, from the prompt.' }
+  }
+  if (words.length !== 1 || words[0] !== 'accept') {
+    return { text: 'Use /devloop tests accept.' }
+  }
+  const files = Object.keys(await acceptableNow($, at, cfg))
+  if (files.length === 0) {
+    return { text: 'No approved test file has changed.' }
+  }
+  if ((await $.ui.ask(testsQuestion(files), [NOT_NOW, ACCEPT_TESTS]).catch(() => null)) !== ACCEPT_TESTS) {
+    return { text: 'Not accepted.' }
+  }
+  const accepted = await acceptTests($, at, cfg, files)
+  if (accepted.length === 0) {
+    return { text: 'No approved test file has changed.' }
+  }
+  await audit($, at.root, 'tests-accepted', actorOf(e), accepted.join(', '), (await loopOf($)).tree)
+
+  return { text: acceptedText(accepted) }
 }
 
 const BRANCHES = `
@@ -1326,6 +1356,8 @@ export async function command($: Engine, e: CommandRunInput, turnId: string | nu
       return gateCommand($, at)
     case 'findings':
       return findings($, at, cfg, rest, e)
+    case 'tests':
+      return testsCommand($, at, cfg, rest, e)
     case 'mode': {
       // The person's mode (Light, Standard, Thorough): their menu; the agent only reads it.
       const word = arg.trim()

@@ -62,7 +62,7 @@ export const AUDIT_ACTIONS = [
   'module-skipped', 'module-absent', 'git-hook-installed', 'git-hook-removed', 'evidence-noted',
   'claim-taken', 'claim-lapsed', 'claim-takeover', 'claim-released', 'followup-stopped', 'checklist-promoted', 'checklist-demoted', 'checklist-adjudicated',
   'cache-guard-installed', 'cache-guard-removed', 'harness-state-changed', 'answer-unchecked', 'loop-limit', 'loop-continued',
-  'learned-rule-promoted', 'learned-rule-dropped', 'proposals-handed',
+  'learned-rule-promoted', 'learned-rule-dropped', 'proposals-handed', 'tests-accepted',
   'library-saved', 'library-save-stopped', 'library-path-set', 'library-removed',
   'settings-changed', 'base-set',
 ] as const

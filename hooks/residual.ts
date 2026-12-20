@@ -75,4 +75,5 @@ export const RESIDUAL_RISKS: readonly ResidualRisk[] = [
   { id: 'A32', line: 'The library does not judge fit, nor merge a folder two people wrote at once (4.18)' },
   { id: 'A33', line: 'Two sessions on one repository can lose a record to each other (specs/memory)' },
   { id: 'A34', line: 'What the memory gives back is still words: a lesson shared through the library, a quoted check line (specs/memory)' },
+  { id: 'A35', line: 'A dialog devloop opens can be answered by habit: a quick yes decides what was not read (specs/elicitation)' },
 ]
