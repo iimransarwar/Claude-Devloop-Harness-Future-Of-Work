@@ -1,4 +1,4 @@
-import { describe, expect, test } from 'claude-code/testing'
+import { describe, expect, mock, test } from 'claude-code/testing'
 
 import { DEFAULTS } from '../hooks/config'
 import type { Config } from '../hooks/config'
@@ -12,7 +12,7 @@ import { FRESH } from '../hooks/state'
 import { FEATURES, spec as specTemplate } from '../hooks/templates'
 import { countMarkers, editedText, judgeTestEdit } from '../hooks/weaken'
 import type { Loop } from '../types'
-import { devloop, start, world } from './world'
+import { CONFIG, devloop, start, world } from './world'
 
 /** The extended reading (BB1), which these tests were written against; `parseIn` names a reading. */
 const parse = (command: string, ...rest: Parameters<typeof parseIn> extends [string, unknown, ...infer R] ? R : never) => parseIn(command, 'extended', ...rest)
@@ -126,11 +126,14 @@ describe('the SPEC.md template and the devloop:spec skill (spec-interview note, 
   })
 
   test('/devloop spec writes the new template, refuses it unfilled, and tells the agent to follow the devloop:spec skill', async ($, on) => {
-    const w = world(on)
+    // The mock clock: a person's spec starts the builder's turn from a zero-delay timer (specs/elicitation).
+    const clock = mock.clock(on, { now: 1000 })
+    const w = world(on, CONFIG, { isClockMocked: true })
     await start($)
-    const ran = await $.command.run({ command: 'devloop', args: 'spec reset', origin: { kind: 'composer' }, presentation: { isFullscreen: false, columns: 80 } })
+    await $.command.run({ command: 'devloop', args: 'spec reset', origin: { kind: 'composer' }, presentation: { isFullscreen: false, columns: 80 } })
     expect(w.files['/repo/specs/reset/SPEC.md']).toBe(specTemplate('reset'))
-    const said = (ran.context ?? []).join('\n')
+    await clock.advance(1)
+    const said = w.submitted.join('\n')
     expect(said).toMatch(/Follow the devloop:spec skill to fill specs\/reset\/SPEC\.md and specs\/reset\/features\.json with them/)
     expect(said).toMatch(/Write the tests those checks run, and confirm they fail for the right reason\. Do not implement anything yet\. When the spec is ready, ask the person to read it and run \/devloop approve\./)
     expect(await devloop($, 'approve')).toMatch(/template's placeholder/)

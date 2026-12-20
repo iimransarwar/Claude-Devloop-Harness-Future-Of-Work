@@ -36,6 +36,21 @@ async function keepLearned($: Engine, root: string, learned: Learned): Promise<v
   await $.store.set(keyOf(root), learned)
 }
 
+/**
+ * Marks these proposals handed to the builder by a person (specs/elicitation,
+ * the proposals offer). Resolves the ids marked: those still waiting and not
+ * handed before.
+ */
+export async function handProposals($: Engine, root: string, ids: readonly string[], at: number): Promise<string[]> {
+  const learned = await learnedNow($, root)
+  const marked = learned.proposals.filter(one => ids.includes(one.id) && one.handedAt === undefined).map(one => one.id)
+  if (marked.length > 0) {
+    await keepLearned($, root, { ...learned, proposals: learned.proposals.map(one => (marked.includes(one.id) ? { ...one, handedAt: at } : one)) })
+  }
+
+  return marked
+}
+
 /** Whether the session's budget is spent: the flag the guards keep, or the estimate past the cap now. */
 async function isBudgetSpent($: Engine, cfg: Config): Promise<boolean> {
   const loop = await loopOf($)

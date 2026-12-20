@@ -273,7 +273,13 @@ describe('a read-only audit (field report: an audit was labelled small fix, then
     await start($)
     expect(String((await $.tool.call({ tool: 'mcp__devloop__devloop_mode', mode: 'audit', reason: 'the request is a read-only review' })).result)).toMatch(/^Mode: Audit\..*The person was told/)
     expect(w.toasts.some(one => /mode: small fix -> audit \(the agent decided: the request is a read-only review\)/.test(one))).toBe(true)
-    expect(String((await $.tool.call({ tool: 'mcp__devloop__devloop_mode', mode: 'spec', reason: 'x' })).result)).toMatch(/\/devloop spec/)
+    expect(String((await $.tool.call({ tool: 'mcp__devloop__devloop_mode', mode: 'spec', reason: 'x' })).result)).toMatch(/^Proposed: the person is asked whether to open a spec named "x"\./)
+    // The person leaves the proposed spec unopened at the next prompt (specs/elicitation); every other dialog gets the answer set for it.
+    w.onAsk = () => {
+      if (/^The builder proposes a spec before this work:/.test(w.questions[w.questions.length - 1] ?? '')) {
+        w.answer = 'Not now'
+      }
+    }
     await kindOf($, w, 'refactor')
     w.answer = 'Keep refactor'
     expect(String((await $.tool.call({ tool: 'mcp__devloop__devloop_mode', mode: 'feature', reason: 'new behaviour', as: 'main' })).result)).toMatch(/^Proposed/)

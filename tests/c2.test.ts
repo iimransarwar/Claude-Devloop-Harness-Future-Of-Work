@@ -1,4 +1,4 @@
-import { describe, expect, test } from 'claude-code/testing'
+import { describe, expect, mock, test } from 'claude-code/testing'
 
 import { TOOL_SPECS } from '../hooks/register'
 import { FRESH } from '../hooks/state'
@@ -220,26 +220,29 @@ describe('3. content rules', () => {
 
 describe('3. learn, prune and tombstones', () => {
   test('learn groups repeats and gives the ladder; prune remove is a person\'s, with a dialog, and stops learn proposing it', async ($, on) => {
-    const w = world(on)
+    // The mock clock: a person's learn starts the builder's turn from a zero-delay timer (specs/elicitation); the time moves with it.
+    const clock = mock.clock(on, { now: 1000 })
+    const w = world(on, CONFIG, { isClockMocked: true })
     await start($)
     await edit($, '/repo/REVIEW.md')
     await edit($, '/repo/REVIEW.md')
     const learned = await $.command.run({ command: 'devloop', args: 'learn', origin: { kind: 'composer' }, presentation: { isFullscreen: false, columns: 80 } })
     expect(learned.text).toMatch(/2x {2}guard-deny: protected/)
-    expect(learned.context?.[0]).toMatch(/\(1\) a content rule in devloop.json .*\(2\) a path-scoped rule .*\(3\) one line in the instruction file .*\(4\) a skill .*must name the eval task/)
+    await clock.advance(1)
+    expect(w.submitted.filter(one => /\(1\) a content rule in devloop.json .*\(2\) a path-scoped rule .*\(3\) one line in the instruction file .*\(4\) a skill .*must name the eval task/.test(one))).toHaveLength(1)
     for (const origin of OTHERS) {
       expect(await devloop($, 'prune remove protected no effect in two runs', origin)).toMatch(/tombstoned by a person/)
     }
     w.answer = 'Keep it'
     expect(await devloop($, 'prune remove protected no effect')).toMatch(/Nothing recorded/)
     w.answer = 'Record it'
-    w.now += 1000
+    await clock.advance(1000)
     expect(await devloop($, 'prune remove protected no effect in two runs')).toMatch(/Tombstone recorded for "protected"/)
     expect(auditOf(w).filter(one => one.action === 'rule-tombstoned').map(one => one.subject)).toEqual(['protected'])
     expect(await devloop($, 'learn')).toMatch(/Nothing has failed twice yet/)
     expect(await devloop($, 'prune')).toMatch(/Tombstones .*protected/)
     // The failure returns after the tombstone: it is proposed again, and says so.
-    w.now += 1000
+    await clock.advance(1000)
     await edit($, '/repo/REVIEW.md')
     expect(await devloop($, 'learn')).toMatch(/recurred after its tombstone/)
   })

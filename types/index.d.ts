@@ -146,6 +146,8 @@ export type Evidence = {
   testsChanged: string[]
   /** Test files that did not exist at approval. */
   testsAdded: string[]
+  /** Changed test files whose content is what a person accepted after the change (specs/elicitation), sorted; absent: none. */
+  testsAccepted?: string[]
   /** Invisible or bidirectional-override characters in changed instruction files (C1): these keep the gate shut. */
   hidden: { file: string; line: number; kind: string }[]
   /** Reverse engineer mode: runs of added lines that match the studied material (absent where not compared). */
@@ -302,6 +304,12 @@ export type Loop = {
   assertionDrops: string[]
   /** Exemptions a person granted that a call used: a path glob, or `command: <text>`. */
   exemptionsUsed: string[]
+  /**
+   * Approved test files the build changed that a person accepted afterwards
+   * (specs/elicitation), each with the content hash they accepted ('' for a
+   * file accepted as deleted). Emptied at approval and when the change closes.
+   */
+  testsAccepted?: Record<string, string>
   /** What the harness last proved about the tree beside the checks. */
   evidence: Evidence
   /** The working tree's content hash as last read; null outside git. */

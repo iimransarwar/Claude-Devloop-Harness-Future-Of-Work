@@ -29,7 +29,7 @@ import { addQuestion, EMPTY_ATTRIBUTION } from './context'
 import type { Attribution } from './context'
 import { attributionAllOf, deadEndKey, EMPTY_MEMORY, foldAttribution, isRemembered, memoryOf, remember, seedMemory } from './memory'
 import type { AttributionAll, Memory } from './memory'
-import { evidenceOf } from './evidence'
+import { acceptableTests, evidenceOf, testHashesOf } from './evidence'
 import { carryKey, coverageOf, featureCounts, tierFor } from './gate'
 import type { CarryFact, Coverage, GateFacts } from './gate'
 import { coveredKey, isCoveredPass, orderSteps } from './limits'
@@ -42,6 +42,8 @@ import { expandAll, expandGlobReviewed } from './glob'
 import type { Listing } from './glob'
 import { fingerprintInput, parseFeatures } from './spec'
 import type { Feature } from './spec'
+import { offersKey, offersOf } from './offers'
+import type { Offers } from './offers'
 
 export type Engine = EngineInterface
 
@@ -582,6 +584,19 @@ export async function memoryNow($: Engine, root: string): Promise<Memory> {
   const stored = await $.store.get(`memory:${root}`)
 
   return stored === undefined || stored === null ? seedMemory(await ledger($, root)) : memoryOf(stored) ?? EMPTY_MEMORY
+}
+
+/** The repository's offers record as kept (`offers:<root>`, specs/elicitation). */
+export async function offersNow($: Engine, root: string): Promise<Offers> {
+  return offersOf(await $.store.get(offersKey(root)).catch(() => undefined))
+}
+
+/** Changes the offers record. */
+export async function saveOffers($: Engine, root: string, change: (offers: Offers) => Offers): Promise<Offers> {
+  const next = change(await offersNow($, root))
+  await $.store.set(offersKey(root), next)
+
+  return next
 }
 
 export async function bump($: Engine, root: string, name: string, by = 1): Promise<void> {
@@ -1577,6 +1592,39 @@ export async function refresh($: Engine, at: Place, cfg: Config, isSaved = true)
     : { ...before, evidence }
 
   return { loop, snap }
+}
+
+/**
+ * The approved test files a person may accept now (specs/elicitation), with
+ * the content hash each has now, read with the tests globs of the policy in
+ * force (`cfg`) as at approval; none outside a build or when git cannot say.
+ */
+export async function acceptableNow($: Engine, at: Place, cfg: Config): Promise<Record<string, string>> {
+  const loop = await loopOf($)
+  if (loop.phase !== 'build' || loop.testHashes === null) {
+    return {}
+  }
+  const now = await testHashesOf($, at, cfg)
+
+  return now === null ? {} : acceptableTests(loop, now)
+}
+
+/**
+ * A person's yes to the approved test files the build changed, of those
+ * their dialog counted (`shown`): each is accepted as its content is at this
+ * moment, and the evidence is proved again at once, so the gate's row
+ * follows. Resolves the files accepted, sorted; the caller audits them under
+ * its actor.
+ */
+export async function acceptTests($: Engine, at: Place, cfg: Config, shown: readonly string[]): Promise<string[]> {
+  const taken = Object.fromEntries(Object.entries(await acceptableNow($, at, cfg)).filter(([file]) => shown.includes(file)))
+  const files = Object.keys(taken)
+  if (files.length > 0) {
+    await save($, at.root, before => ({ ...before, testsAccepted: { ...(before.testsAccepted ?? {}), ...taken } }))
+    await refresh($, at, cfg)
+  }
+
+  return files
 }
 
 export type FeatureRun = { id: string; ran: Ran }

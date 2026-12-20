@@ -141,7 +141,10 @@ describe('request coverage', () => {
     await prompt($, 'add a reset link\nand lock the account after five tries')
     await firstEdit($, w)
     expect(await devloop($, 'review')).toMatch(/round 1 of 2 started/)
+    // The settled round asks the person about the finding (specs/elicitation): they leave it for later.
+    w.answer = 'Not now'
     await answer($, 'agent-1', 'F1 | high | REQUEST:3 | lock the account after five tries | no lockout anywhere | searched src/ for lock\nVERDICT: FAIL')
+    expect(w.questions.some(one => /^F1 awaits your decision before this change ships:/.test(one))).toBe(true)
     // The quote is read from the kept messages, so the answer is not sent back to be restated.
     expect(w.spawned.length).toBe(1)
     expect(findingsOf(w)[0]?.route).toBe('decision')

@@ -42,9 +42,12 @@ Read these when you reach them:
 
 1. **Confirm the spec phase is open.** Call the `devloop_status` tool and
    check that it reports the spec phase and the spec's name. If it reports
-   another phase, or no spec, ask the person to run `/devloop spec <name>`
-   with a short name for the change, and wait. Then read the template the
-   harness wrote, `specs/<name>/SPEC.md`, with `Read`.
+   another phase, or no spec, call the `devloop_mode` tool with mode "spec"
+   and a reason that starts with a short name and a colon; the person is
+   asked in a dialog whether to open it. If they decline, or the tool says
+   to suggest the command, ask them to run `/devloop spec <name>`, and wait.
+   Then read the template the harness wrote, `specs/<name>/SPEC.md`, with
+   `Read`.
 
 2. **Read the earlier specs before you ask anything.** List them with
    `Glob` on `specs/*/SPEC.md`, leaving out the one you are writing. For
@@ -249,14 +252,15 @@ Read these when you reach them:
     - every `[ASSUMED high: …]` guess, word for word;
     - any question still open.
 
-    Then ask them to read `specs/<name>/SPEC.md` and run `/devloop approve`.
-    Stop there: building starts only after the person approves.
+    Then stop. The person is asked in a dialog whether to approve;
+    `/devloop approve` does the same by hand. Building starts only after the
+    person approves.
 
 ## Error recovery
 
 | What happens | What to do |
 | - | - |
-| `devloop_status` shows no spec phase | The person has not run `/devloop spec <name>`. Ask them to run it, suggest a short name, and wait. Only their command opens the phase. |
+| `devloop_status` shows no spec phase | No spec is open. Call the `devloop_mode` tool with mode "spec" and a reason that starts with a short name and a colon; the person is asked in a dialog whether to open it. If they decline, or the tool says to suggest the command, ask them to run `/devloop spec <name>`, and wait. Only the person opens the phase. |
 | An edit is refused with `spec-first` | The file is neither in the spec folder nor a test file. Put test helpers under the test folder; leave other changes to the build, and note them under Context. |
 | A check passes before anything is built | The check does not test the new behaviour (it is vacuous). Make the test assert what the criterion says, run it again, and confirm it fails. |
 | A check fails for the wrong reason | Read the output. Fix the typo, the path or the command in the test or the check, not by building the feature. Run it again and confirm the failure names the missing behaviour. |
@@ -266,4 +270,4 @@ Read these when you reach them:
 | The first-reader agent is not available | Read the spec yourself as someone who has not seen the conversation, list your guesses in the same ranked shape, sort them as step 10 says, and write `First-reader check: read by the writer, agent unavailable` with the counts. |
 | No earlier specs exist | Write `Related specs: none`, say so in one line, and rely on step 3. |
 | No test framework is set up | Tell the person. Either they set one up as its own small change first, or the checks use plain commands that need none (a script under the test folder that exits 1 while the behaviour is missing). Do not add a framework in the spec phase. |
-| The person wants to start building | Explain that the spec and tests are locked only at approval, and ask them to run `/devloop approve` once they have read the spec. |
+| The person wants to start building | Explain that the spec and tests are locked only at approval. Once the spec is finished, the person is asked in a dialog whether to approve; `/devloop approve` does the same by hand. Building starts only after the person approves. |

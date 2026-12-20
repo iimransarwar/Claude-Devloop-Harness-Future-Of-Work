@@ -62,7 +62,10 @@ describe('F1: a round passes only on positive evidence', () => {
       // Restated once, by a second agent given the answer.
       expect(w.spawned.length).toBe(2)
       expect(w.spawned[1]?.prompt).toMatch(/Do not review again/)
+      // The settled round asks the person about the finding (specs/elicitation): they leave it for later.
+      w.answer = 'Not now'
       await answer($, 'agent-2', text)
+      expect(w.questions.some(one => /awaits? your decision before this change ships:/.test(one))).toBe(true)
       const status = await devloop($, 'status')
       expect(status).not.toMatch(/\[x\] Independent review/)
       expect(status).toMatch(/\[ \] Independent review: F\d+ awaits a person's decision/)
@@ -76,7 +79,10 @@ describe('F1: a round passes only on positive evidence', () => {
     await reviewable($, w)
     await devloop($, 'review')
     await answer($, 'agent-1', 'Rounds down, I think.')
+    // Each settled round asks the person about the finding (specs/elicitation): they leave it for later.
+    w.answer = 'Not now'
     await answer($, 'agent-2', 'It rounds down.\nVERDICT: FAIL')
+    expect(w.questions.some(one => /^F1 awaits your decision before this change ships:/.test(one))).toBe(true)
     expect((await bash($, 'git push -u origin feature')).deny).toMatch(/awaits a person's decision/)
     // A new round does not clear it: only a person does.
     change(w, 'src/b.ts')
@@ -149,7 +155,10 @@ describe('F2: a pipe in the problem never demotes a real finding', () => {
     await answer($, 'agent-1', text)
     expect(w.spawned.length).toBe(2)
     expect(w.spawned[1]?.prompt).toMatch(/F1/)
+    // The settled round asks the person about the finding (specs/elicitation): they leave it for later.
+    w.answer = 'Not now'
     await answer($, 'agent-2', text)
+    expect(w.questions.some(one => /^F1 awaits your decision before this change ships:/.test(one))).toBe(true)
     expect(await devloop($, 'status')).toMatch(/\[ \] Independent review: F1 awaits a person's decision/)
     expect((await bash($, 'git push -u origin feature')).deny).toMatch(/gate is not green/)
   })

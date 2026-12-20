@@ -8,11 +8,12 @@ import type { Config } from './config'
 import { claimKey, lapsed, releasedAtEnd, remaining, renew, RENEW_EVERY_MS, seatOf, take, without } from './claims'
 import type { Claim, Claims, Taken } from './claims'
 import {
-  ceilingText, cleanUntrusted, distilledLog, EMPTY_FOLLOWUPS, followStep, mayWatchAgain, needsBuilder, newWatch, parseChecks, parsePrView, PR_CHECK_FIELDS, PR_VIEW_FIELDS, rewatch, runIdOf, toastText, wakeText,
+  ceilingText, cleanUntrusted, distilledLog, followKey, followStep, followupsIn, mayWatchAgain, needsBuilder, newWatch, parseChecks, parsePrView, PR_CHECK_FIELDS, PR_VIEW_FIELDS, rewatch, runIdOf, toastText, wakeText,
   WAKE_MAX_CHECKS,
 } from './followup'
 import type { Followups, PrView, Step } from './followup'
 import { audit } from './journal'
+import { offerIdle } from './offering'
 import type { Actor } from './records'
 import { currentBranch, git, mainRootOf, policyInForce, record } from './state'
 import type { Engine, Place } from './state'
@@ -221,12 +222,8 @@ export async function ghStatus($: Engine, at: Place): Promise<'ok' | 'missing' |
   return ghState
 }
 
-const followKey = (root: string): string => `followups:${root}`
-
 async function followupsOf($: Engine, root: string): Promise<Followups> {
-  const kept = (await $.store.get(followKey(root))) as Followups | undefined
-
-  return kept === undefined || !Array.isArray(kept.watches) ? EMPTY_FOLLOWUPS : kept
+  return followupsIn(await $.store.get(followKey(root)))
 }
 
 /** A repository's watches as kept, for /devloop followups. */
@@ -325,6 +322,10 @@ async function pollRoot($: Engine, at: Place): Promise<boolean> {
     $.ui.toast(toastText(step), { timeoutMs: 15_000 })
     // Wakes the builder with a turn of its own once the session is idle; nothing waited for it.
     void $.prompt.submit({ text: wakeText(step, logs) }).catch(() => undefined)
+  }
+  // A pull request merged is an event the person may be offered something for (specs/elicitation).
+  if (steps.some(one => one.end === 'merged')) {
+    await offerIdle($, at).catch(() => undefined)
   }
 
   return watches.some(one => one.status === 'watching')

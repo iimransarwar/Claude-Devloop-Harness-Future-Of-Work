@@ -7,7 +7,7 @@ import type { EngineInterface } from 'claude-code'
 
 import type { Evidence, Loop } from '../types'
 import type { Config } from './config'
-import { instructionGlobs, matchesAny } from './rules'
+import { instructionGlobs, matches, matchesAny } from './rules'
 import { hiddenOf } from './inject'
 import { copiedRuns, hasMode, referenceLines } from './modes'
 import { addedLines, scanCredentials } from './scan'
@@ -145,13 +145,36 @@ export async function evidenceOf($: Engine, at: At, cfg: Config, loop: Loop, sna
   if (now === null) {
     return { ...none, credentials, hidden }
   }
+  const testsChanged = Object.keys(approved).filter(file => now[file] !== approved[file]).sort()
+  const accepted = loop.testsAccepted ?? {}
+  // A changed file a person accepted counts while its content is still what they accepted (specs/elicitation).
+  const testsAccepted = testsChanged.filter(file => file in accepted && accepted[file] === (now[file] ?? ''))
 
   return {
     tree: snap.tree,
     credentials,
     hidden,
     ...(clean === undefined ? {} : { copied, compared: clean.compared, isReferenceCapped: clean.isCapped }),
-    testsChanged: Object.keys(approved).filter(file => now[file] !== approved[file]).sort(),
+    testsChanged,
     testsAdded: Object.keys(now).filter(file => !(file in approved)).sort(),
+    ...(testsAccepted.length === 0 ? {} : { testsAccepted }),
   }
+}
+
+/**
+ * The approved test files a person may accept now (specs/elicitation): each
+ * whose content differs from what was approved, that no exemption a call
+ * used covers, and whose content is not already the one accepted, with its
+ * hash ('' for a file that is gone). Pure, from the hashes as read now.
+ */
+export function acceptableTests(loop: Pick<Loop, 'testHashes' | 'exemptionsUsed' | 'testsAccepted'>, now: Readonly<Record<string, string>>): Record<string, string> {
+  const approved = loop.testHashes ?? {}
+  const accepted = loop.testsAccepted ?? {}
+
+  return Object.fromEntries(
+    Object.keys(approved)
+      .sort()
+      .map(file => [file, now[file] ?? ''] as const)
+      .filter(([file, hash]) => hash !== approved[file] && !loop.exemptionsUsed.some(glob => matches(file, glob)) && !(file in accepted && accepted[file] === hash)),
+  )
 }

@@ -70,7 +70,10 @@ test('a second answer with no verdict leaves a finding a person settles; nothing
   await reviewable($, w)
   await devloop($, 'review')
   await answer($, 'agent-1', 'looks ok')
+  // The settled round asks the person about the finding (specs/elicitation): they leave it for later.
+  w.answer = 'Not now'
   await answer($, 'agent-2', 'still looks ok')
+  expect(w.questions.some(one => /^F1 awaits your decision before this change ships:/.test(one))).toBe(true)
   expect(w.spawned.length).toBe(2)
   const status = await devloop($, 'status')
   expect(status).toMatch(/\[ \] Independent review: F1 awaits a person's decision/)
@@ -148,7 +151,10 @@ test('a decision finding goes to a person, not the builder, and blocks until a p
   const w = world(on)
   await reviewable($, w)
   await devloop($, 'review')
+  // The settled round asks the person about the finding (specs/elicitation): they leave it for later.
+  w.answer = 'Not now'
   await answer($, 'agent-1', 'F1 | high | src/charge.ts:3 | return Math.floor(cents) | cents or decimals? | a person\'s call | decision\nVERDICT: FAIL')
+  expect(w.questions.some(one => /^F1 awaits your decision before this change ships:/.test(one))).toBe(true)
   expect(w.toasts.join(' ')).toMatch(/F1 needs your decision/)
   expect(w.submitted).toEqual([])
   expect(await devloop($, 'status')).toMatch(/\[ \] Independent review: F1 awaits a person's decision/)

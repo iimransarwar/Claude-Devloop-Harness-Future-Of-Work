@@ -1,0 +1,128 @@
+[
+  {
+    "id": "approve-starts",
+    "description": "A person's /devloop approve, typed with no turn running, starts the build turn with the approval's context, which leaves the command's answer",
+    "check": "claude plugin test . 2>&1 | grep -qF '(pass) elicitation > 1: '",
+    "criteria": [1],
+    "dependsOn": []
+  },
+  {
+    "id": "commands-start",
+    "description": "spec, questions close, allow, continue, learn, prune and findings resolve each start the builder's turn with their context; findings resolve gains one",
+    "check": "claude plugin test . 2>&1 | grep -qF '(pass) elicitation > 2: '",
+    "criteria": [2],
+    "dependsOn": ["approve-starts"]
+  },
+  {
+    "id": "no-start",
+    "description": "A command typed while a turn runs, by an agent, or declined starts no turn and keeps its context",
+    "check": "claude plugin test . 2>&1 | grep -qF '(pass) elicitation > 3: '",
+    "criteria": [3],
+    "dependsOn": ["approve-starts"]
+  },
+  {
+    "id": "policy",
+    "description": "The elicitation policy key: defaults on, each half switched off alone, a malformed value off with its error line",
+    "check": "claude plugin test . 2>&1 | grep -qF '(pass) elicitation > 15 off: '",
+    "criteria": [15],
+    "dependsOn": ["approve-starts"]
+  },
+  {
+    "id": "budget-offer",
+    "description": "At the cost cap the person is asked to raise it to twice the cap, the safe option first; a yes doubles it and tells the builder",
+    "check": "claude plugin test . 2>&1 | grep -qF '(pass) elicitation > 9: '",
+    "criteria": [9],
+    "dependsOn": ["policy"]
+  },
+  {
+    "id": "start-off",
+    "description": "With elicitation.start off a command starts no turn and an offer's turn text is appended to the session",
+    "check": "claude plugin test . 2>&1 | grep -qF '(pass) elicitation > 3 off: '",
+    "criteria": [3],
+    "dependsOn": ["budget-offer"]
+  },
+  {
+    "id": "once-and-order",
+    "description": "An offer is asked once per event, again for a new event, and offers due together are asked in the fixed order",
+    "check": "claude plugin test . 2>&1 | grep -qF '(pass) elicitation > 14: '",
+    "criteria": [14],
+    "dependsOn": ["budget-offer"]
+  },
+  {
+    "id": "not-at-blocked-stops",
+    "description": "No offer at a stop the gate blocks or at a subagent's turn end; the next stop that is not blocked asks",
+    "check": "claude plugin test . 2>&1 | grep -qF '(pass) elicitation > 15: '",
+    "criteria": [15],
+    "dependsOn": ["budget-offer"]
+  },
+  {
+    "id": "approve-offer",
+    "description": "A spec with nothing left to fill in is offered for approval once per spec text, through the approval's own dialog, and Approve hands the build over",
+    "check": "claude plugin test . 2>&1 | grep -qF '(pass) elicitation > 4: '",
+    "criteria": [4],
+    "dependsOn": ["budget-offer"]
+  },
+  {
+    "id": "open-spec-offer",
+    "description": "A spec the builder proposes with devloop_mode is offered to the person, and a yes opens it under the suggested name",
+    "check": "claude plugin test . 2>&1 | grep -qF '(pass) elicitation > 5: '",
+    "criteria": [5],
+    "dependsOn": ["commands-start", "budget-offer"]
+  },
+  {
+    "id": "decisions-offer",
+    "description": "Findings that wait on a person are offered when the round settles; accepting resolves them and tells the builder",
+    "check": "claude plugin test . 2>&1 | grep -qF '(pass) elicitation > 6: '",
+    "criteria": [6],
+    "dependsOn": ["commands-start", "budget-offer"]
+  },
+  {
+    "id": "learner-offers",
+    "description": "A trial rule at promoteHits is offered through the promotion's dialog, and waiting proposals are offered to be handed to the builder with their whole text",
+    "check": "claude plugin test . 2>&1 | grep -qF '(pass) elicitation > 7: '",
+    "criteria": [7],
+    "dependsOn": ["budget-offer"]
+  },
+  {
+    "id": "verify-offer",
+    "description": "After the stop gate could not run the person is offered the checks, which run as /devloop verify runs them",
+    "check": "claude plugin test . 2>&1 | grep -qF '(pass) elicitation > 8: '",
+    "criteria": [8],
+    "dependsOn": ["budget-offer"]
+  },
+  {
+    "id": "continue-offer",
+    "description": "At the loop limit the person is offered more failed rounds, the safe option first, and a yes tells the builder",
+    "check": "claude plugin test . 2>&1 | grep -qF '(pass) elicitation > 10 limit: '",
+    "criteria": [10],
+    "dependsOn": ["commands-start", "budget-offer"]
+  },
+  {
+    "id": "review-offer",
+    "description": "With autoReview off a verified change not yet reviewed on its tree is offered a review round, once per tree",
+    "check": "claude plugin test . 2>&1 | grep -qF '(pass) elicitation > 10 review: '",
+    "criteria": [10],
+    "dependsOn": ["budget-offer"]
+  },
+  {
+    "id": "done-offer",
+    "description": "When the open change's watched pull request ended as merged the person is offered to close the change",
+    "check": "claude plugin test . 2>&1 | grep -qF '(pass) elicitation > 11: '",
+    "criteria": [11],
+    "dependsOn": ["budget-offer"]
+  },
+  {
+    "id": "eval-offer",
+    "description": "After the model changed, in a repository with eval tasks, the person is offered the eval suite once per change of model",
+    "check": "claude plugin test . 2>&1 | grep -qF '(pass) elicitation > 12: '",
+    "criteria": [12],
+    "dependsOn": ["budget-offer"]
+  },
+  {
+    "id": "tests-accepted",
+    "description": "Approved test files the build changed are accepted by a person, in a dialog or with /devloop tests accept; the gate row names them as accepted until one changes again",
+    "check": "claude plugin test . 2>&1 | grep -qF '(pass) elicitation > 13: '",
+    "criteria": [13],
+    "dependsOn": ["budget-offer"]
+  }
+]

@@ -44,6 +44,7 @@ export const ACTIONS: readonly Action[] = [
   { name: 'sandbox', description: 'Print the sandbox settings that match the policy' },
   { name: 'settings', description: "Change devloop's settings in a popup (a person's)" },
   { name: 'spec', description: 'Start or reopen a spec; only the spec and its tests change until approved', argumentHint: '<name>' },
+  { name: 'tests', description: "Accept approved test files the build changed (a person's)", argumentHint: 'accept' },
   { name: 'verify', description: 'Run the fast and full verify checks now; typed by a person, every check again, the background ones once the others pass' },
 ]
 
