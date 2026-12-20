@@ -1,0 +1,107 @@
+[
+  {
+    "id": "remembered",
+    "description": "An entry of a kind learn groups is folded into memory:<root> as one item per kind and key (count, first, last, times, details, person); an entry of any other kind is not remembered",
+    "check": "claude plugin test . 2>&1 | grep -qF '(pass) memory > 2: '",
+    "criteria": [2],
+    "dependsOn": []
+  },
+  {
+    "id": "eviction",
+    "description": "Past 1,000 items one goes: the least repeated, the oldest among equals, never a person's lesson while another item remains",
+    "check": "claude plugin test . 2>&1 | grep -qF '(pass) memory > 3: '",
+    "criteria": [3],
+    "dependsOn": ["remembered"]
+  },
+  {
+    "id": "one-write-at-a-time",
+    "description": "Twenty /devloop lesson commands in flight at the same moment in one session, two of them the same lesson, leave twenty ledger entries and nineteen memory items, the repeated one counted twice",
+    "check": "claude plugin test . 2>&1 | grep -qF '(pass) memory > 4: '",
+    "criteria": [4],
+    "dependsOn": ["remembered"]
+  },
+  {
+    "id": "learn-from-memory",
+    "description": "/devloop learn lists a failure recorded three times with its count after 300 later entries pushed it out of the ledger, and a failure the ledger held twice before any memory was stored",
+    "check": "claude plugin test . 2>&1 | grep -qF '(pass) memory > 1: '",
+    "criteria": [1],
+    "dependsOn": ["remembered"]
+  },
+  {
+    "id": "proposer-from-memory",
+    "description": "A proposer run is given a repeat group that is in the memory and not in the ledger, with its count and its stored sample",
+    "check": "claude plugin test . 2>&1 | grep -qF '(pass) memory > 5: '",
+    "criteria": [5],
+    "dependsOn": ["learn-from-memory"]
+  },
+  {
+    "id": "recall-at-start",
+    "description": "A thread's first prompt carries the memory source once: the heading and the five most repeated groups in the harness's words, a failed check's last first line quoted, no finding text, no papercut, nothing seen once, and nothing at all when the memory has nothing to say",
+    "check": "claude plugin test . 2>&1 | grep -qF '(pass) memory > 6: '",
+    "criteria": [6],
+    "dependsOn": ["remembered"]
+  },
+  {
+    "id": "lesson-recalled",
+    "description": "A lesson a person typed is in a later thread's memory source word for word; a lesson from anything but a person is not",
+    "check": "claude plugin test . 2>&1 | grep -qF '(pass) memory > 7: '",
+    "criteria": [7],
+    "dependsOn": ["recall-at-start"]
+  },
+  {
+    "id": "dead-end-recalled",
+    "description": "A dead end given to the devloop_handoff tool is remembered and is in a later thread's memory source, also when the handoff is over three days old",
+    "check": "claude plugin test . 2>&1 | grep -qF '(pass) memory > 8: '",
+    "criteria": [8],
+    "dependsOn": ["recall-at-start"]
+  },
+  {
+    "id": "briefing-fields",
+    "description": "The cold-start briefing gives the last handoff's objective, next step and decisions under 'From the last handoff:' and none of its file list",
+    "check": "claude plugin test . 2>&1 | grep -qF '(pass) memory > 9: '",
+    "criteria": [9],
+    "dependsOn": []
+  },
+  {
+    "id": "papercut-note",
+    "description": "A papercut filed in a group a person closed is answered with the date of the close and the person's note",
+    "check": "claude plugin test . 2>&1 | grep -qF '(pass) memory > 10: '",
+    "criteria": [10],
+    "dependsOn": []
+  },
+  {
+    "id": "edit-recall",
+    "description": "The first edit in a thread of a file with two or more remembered review findings carries one line saying how many and when the last was, without any finding's text; a later edit of it and an edit of a file with fewer carry none",
+    "check": "claude plugin test . 2>&1 | grep -qF '(pass) memory > 11: '",
+    "criteria": [11],
+    "dependsOn": ["remembered"]
+  },
+  {
+    "id": "cost-across-sessions",
+    "description": "A finished session's context cost per file is folded into attribution-all:<root> and /devloop metrics shows it across sessions",
+    "check": "claude plugin test . 2>&1 | grep -qF '(pass) memory > 12: '",
+    "criteria": [12],
+    "dependsOn": []
+  },
+  {
+    "id": "search-stems",
+    "description": "The library search matches a word in its other forms and does not count the stop words",
+    "check": "claude plugin test . 2>&1 | grep -qF '(pass) memory > 15: '",
+    "criteria": [15],
+    "dependsOn": []
+  },
+  {
+    "id": "lessons-library",
+    "description": "A person's lesson is appended to lessons.jsonl in the spec library once; an agent's is not; a lesson with a credential in its text is not recorded anywhere and the person is told",
+    "check": "claude plugin test . 2>&1 | grep -qF '(pass) memory > 13: '",
+    "criteria": [13],
+    "dependsOn": ["remembered"]
+  },
+  {
+    "id": "lessons-search",
+    "description": "The devloop_library tool's answer also lists the lessons that match the query, from any project, each with its project and date",
+    "check": "claude plugin test . 2>&1 | grep -qF '(pass) memory > 14: '",
+    "criteria": [14],
+    "dependsOn": ["search-stems"]
+  }
+]

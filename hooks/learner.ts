@@ -18,8 +18,9 @@ import { rulesFor } from './contentrules'
 import { actorOf, audit, confirm, isFromPerson, listOf } from './journal'
 import { learnGroups } from './ledger'
 import type { Tombstone } from './ledger'
+import { memoryEntries } from './memory'
 import { firstLine } from './records'
-import { bump, filesUnder, ledger, loopOf, note, record, save } from './state'
+import { bump, filesUnder, loopOf, memoryNow, note, record, save } from './state'
 import type { Engine, Place } from './state'
 
 type Answer = CommandRunResult
@@ -64,7 +65,7 @@ export async function maybePropose($: Engine, at: Place, cfg: Config, how: 'turn
   if (refused !== null) {
     return `No proposer run: ${refused}.`
   }
-  const entries = await ledger($, at.root)
+  const entries = memoryEntries(await memoryNow($, at.root))
   const tombstones = await listOf<Tombstone>($, `tombstones:${at.root}`)
   const learned = await learnedNow($, at.root)
   const least = how === 'asked' ? Math.min(2, cfg.learning.repeats) : cfg.learning.repeats
@@ -135,7 +136,7 @@ export async function finishProposer($: Engine, at: Place, cfg: Config, agentId:
     return
   }
   const read = parseProposals(answer, sent)
-  const entries = await ledger($, at.root)
+  const entries = memoryEntries(await memoryNow($, at.root))
   const tombstones = await listOf<Tombstone>($, `tombstones:${at.root}`)
   const groups = new Map(learnGroups(entries, tombstones, 1).map(one => [one.key, one]))
   let learned = await learnedNow($, at.root)

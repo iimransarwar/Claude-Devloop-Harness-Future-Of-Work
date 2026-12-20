@@ -2,8 +2,9 @@
 // functions: an entry made from an approved spec, its folder's name, the
 // credential scan of the two files before anything is written, the index's
 // lines (append-only: a later line for an entry supersedes an earlier one,
-// and one with `removedAt` marks it removed), and the search's ranking. The
-// work with the file system is in librarycmd.ts. Nothing here touches `$`.
+// and one with `removedAt` marks it removed), the search's words and ranking,
+// and the lessons people typed (`lessons.jsonl`, specs/memory). The work with
+// the file system is in librarycmd.ts. Nothing here touches `$`.
 
 import type { CredentialHit } from '../types'
 import { digest } from './output'
@@ -204,9 +205,47 @@ export function readIndex(text: string): IndexState {
   return { entries: all.filter(one => one.removedAt === undefined), removed: all.filter(one => one.removedAt !== undefined).map(one => one.id), skipped }
 }
 
-/** The words of a text, as the search matches them: lower case, letters and digits, two characters or more. */
+/** The common words a search does not count (specs/memory). */
+export const STOP_WORDS: ReadonlySet<string> = new Set('a an and are as at be but by for from has have in is it its not of on or that the this to was were will with'.split(' '))
+
+/**
+ * A word's stem, by a short list of English suffix rules (the first that
+ * fits, each length the word's as given): `ies` to `y`; `ing`, `ed`, `es`
+ * and a single `s` dropped. After `ing` or `ed`, a doubled consonant other
+ * than `l`, `s` or `z` is made single (`runn` to `run`); then a final `e` is
+ * dropped from a stem longer than three (`cache` and `caching` both `cach`).
+ */
+export function stemOf(word: string): string {
+  const n = word.length
+  let stem = word
+  let isVerbal = false
+  if (n > 4 && word.endsWith('ies')) {
+    stem = `${word.slice(0, -3)}y`
+  } else if (n > 5 && word.endsWith('ing')) {
+    stem = word.slice(0, -3)
+    isVerbal = true
+  } else if (n > 4 && word.endsWith('ed')) {
+    stem = word.slice(0, -2)
+    isVerbal = true
+  } else if (n > 4 && word.endsWith('es')) {
+    stem = word.slice(0, -2)
+  } else if (n > 3 && word.endsWith('s') && !word.endsWith('ss')) {
+    stem = word.slice(0, -1)
+  }
+  if (isVerbal && /([bcdfghjkmnpqrtvwxy])\1$/.test(stem)) {
+    stem = stem.slice(0, -1)
+  }
+
+  return stem.length > 3 && stem.endsWith('e') ? stem.slice(0, -1) : stem
+}
+
+/**
+ * The words of a text, as the search matches them: lower case, letters and
+ * digits, two characters or more, no stop word, each as its stem, once.
+ * Applied when a search runs; nothing stemmed is stored.
+ */
 export function wordsOf(text: string): string[] {
-  return [...new Set(text.toLowerCase().split(/[^\p{L}\p{N}]+/u).filter(one => one.length >= 2))]
+  return [...new Set(text.toLowerCase().split(/[^\p{L}\p{N}]+/u).filter(one => one.length >= 2 && !STOP_WORDS.has(one)).map(stemOf))]
 }
 
 /** What an entry is searched by: its spec name, intent, kind, project and feature descriptions. */
@@ -241,6 +280,66 @@ export function searchLibrary(entries: readonly (LibraryEntry & { order: number 
     .sort((a, b) => b.score - a.score || whenOf(b) - whenOf(a) || b.order - a.order)
     .slice(0, limitOf(limit))
 }
+
+// ---------------------------------------------------------------- lessons (specs/memory)
+
+/** One lesson a person typed with /devloop lesson, as `lessons.jsonl` holds it: one JSON line each. */
+export type LibraryLesson = { schema: 'library-lesson@1'; id: string; project: string; at: number; text: string }
+
+/** A lesson's text is cut to this many characters. */
+export const LESSON_CHARS = 300
+
+/** A lesson's id: the same lesson typed again in the same project has the same one, so it is kept once. */
+export const lessonId = (project: string, text: string): string => digest(`${project}\n${text.toLowerCase()}`).slice(0, 12)
+
+/** The line a lesson is appended as: its text cut to `LESSON_CHARS`, and its id made from what is kept. */
+export function lessonOf(project: string, text: string, at: number): LibraryLesson {
+  const kept = clip(text, LESSON_CHARS)
+
+  return { schema: 'library-lesson@1', id: lessonId(project, kept), project, at, text: kept }
+}
+
+/** The lessons a `lessons.jsonl` holds, in order: a line that does not parse, or is of another shape, is skipped. */
+export function readLessons(text: string): LibraryLesson[] {
+  return text.split('\n').filter(line => line.trim() !== '').flatMap(line => {
+    let one: Partial<LibraryLesson> | null
+    try {
+      one = JSON.parse(line) as Partial<LibraryLesson> | null
+    } catch {
+      return []
+    }
+    const isLesson = typeof one === 'object' && one !== null && one.schema === 'library-lesson@1' && typeof one.id === 'string' && typeof one.project === 'string'
+      && typeof one.at === 'number' && Number.isFinite(one.at) && typeof one.text === 'string'
+
+    return isLesson ? [one as LibraryLesson] : []
+  })
+}
+
+/**
+ * The lessons that match a query, from any project, by the words of their
+ * text and project: the most matching words first, ties the newer first, at
+ * most `limit`. None for an empty query.
+ */
+export function searchLessons(lessons: readonly LibraryLesson[], query: string, limit = SEARCH_LIMIT): LibraryLesson[] {
+  const wanted = wordsOf(query)
+  if (wanted.length === 0) {
+    return []
+  }
+
+  return lessons
+    .map((one, order) => {
+      const held = new Set(wordsOf(`${one.text} ${one.project}`))
+
+      return { one, order, score: wanted.filter(word => held.has(word)).length }
+    })
+    .filter(each => each.score > 0)
+    .sort((a, b) => b.score - a.score || b.one.at - a.one.at || b.order - a.order)
+    .slice(0, Math.max(0, limit))
+    .map(each => each.one)
+}
+
+/** One lesson as the search answers it: its project and the day it was typed. */
+export const lessonLine = (one: LibraryLesson): string => `  lesson (project ${one.project}, ${dayOf(one.at)}): ${one.text.replace(/\s+/g, ' ')}`
 
 /** An entry's outcome in words. */
 export function outcomeText(entry: LibraryEntry): string {

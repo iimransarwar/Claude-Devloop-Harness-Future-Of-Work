@@ -352,3 +352,23 @@ fails when this file names an id that constant lacks.
   supersedes an earlier one, a conflict resolved by keeping both sides loses
   at most a duplicate line; one resolved by keeping one side can drop the
   other's line until that entry is saved again.
+- **A33. Two sessions on one repository can lose a record to each other**
+  (specs/memory). The ledger and the memory (`ledger:<root>`,
+  `memory:<root>`) are each read, changed and written whole. Within one
+  session every write for a repository waits for the one before it, so
+  commands in flight together each keep their entry; the engine's store has
+  no lock across processes, so two sessions on the same repository writing
+  at the same moment can still each overwrite the other's latest entry, as
+  any store key can. What is lost is one occurrence of a failure or a
+  lesson: a repeat counted one short, never a rule or a verdict.
+- **A34. What the memory gives back is still words** (specs/memory). A
+  lesson a person types with `/devloop lesson` is copied to `lessons.jsonl`
+  in the spec library, and a library folder a team shares carries it to
+  whoever reads that folder; the credential scan stops key and token
+  shapes, not meaning, and `"library": { "save": "off" }` keeps a project's
+  lessons local. The memory source at a thread's start quotes the first line
+  a failed check printed (cut to 100 characters, under a heading that calls
+  a quoted line data), as the briefing already did: a line the checked code
+  wrote to read as an instruction still reaches the builder. Nothing a
+  reviewer, a proposer or a subagent wrote is recalled, and a lesson only
+  from a person.

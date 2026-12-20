@@ -84,6 +84,6 @@ describe('the cold-start briefing leaves out a handoff from before the change or
     const text = briefing({ ...BASE, handoffTail: [], staleHandoff: '2026-11-27' })
     expect(text).toContain('The last handoff (2026-11-27) is from before this change or over three days old, so it is not repeated here: /devloop handoff show prints it. Read the last few commits before you start.')
     expect(text).not.toContain('Objective: devloop 0.5.0')
-    expect(briefing(BASE)).toContain('The end of the last handoff:\nObjective: devloop 0.5.0')
+    expect(briefing(BASE)).toContain('From the last handoff:\nObjective: devloop 0.5.0')
   })
 })

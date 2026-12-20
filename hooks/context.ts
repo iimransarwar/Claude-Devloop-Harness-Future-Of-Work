@@ -143,7 +143,7 @@ export function policyFacts(cfg: Config, mode: 'enforce' | 'observe'): string {
 // ---------------------------------------------------------------- the cold-start briefing
 
 export type BriefFacts = {
-  /** The last lines of the handoff record (kept in the harness's state), newest last. */
+  /** The last handoff's objective, next step and decisions (`handoffLines`), or a facts-only entry's last lines. */
   handoffTail: readonly string[]
   phase: 'idle' | 'spec' | 'build'
   spec: string | null
@@ -195,7 +195,7 @@ export function briefing(facts: BriefFacts): string {
     facts.questions.length > 0 ? `Open questions for a person: ${facts.questions.slice(0, 3).map(one => `${one.id} ${one.question.slice(0, 80)}`).join('; ')}${facts.questions.length > 3 ? '; …' : ''}.` : '',
     facts.staleHandoff !== undefined && facts.staleHandoff !== null
       ? `The last handoff (${facts.staleHandoff}) is from before this change or over three days old, so it is not repeated here: /devloop handoff show prints it. Read the last few commits before you start.`
-      : facts.handoffTail.length > 0 ? `The end of the last handoff:\n${facts.handoffTail.join('\n')}` : 'No handoff was written: read the last few commits before you start.',
+      : facts.handoffTail.length > 0 ? `From the last handoff:\n${facts.handoffTail.join('\n')}` : 'No handoff was written: read the last few commits before you start.',
   ]
   const text = lines.filter(line => line !== '').join('\n')
 

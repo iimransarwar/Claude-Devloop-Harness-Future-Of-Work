@@ -8,7 +8,7 @@ import { cacheReport, EMPTY_CACHE } from './cache'
 import { CHECK_ENV_BASE, DEFAULTS as FRESH_CFG } from './config'
 import type { Config, Step } from './config'
 import { groundingMode } from './grounding'
-import { appendEntry, attributionReport, closeQuestion, handoffEntry, handoffEntries, handoffTime, isHandoffStale, questionsReport, tailLines } from './context'
+import { appendEntry, attributionReport, closeQuestion, handoffEntry, handoffEntries, handoffTime, isHandoffStale, questionsReport } from './context'
 import type { BriefFacts, HandoffInput } from './context'
 import { testHashesOf } from './evidence'
 import { approvalsFor, approvers, featureCounts, gate, isCapSpent, isShippable, isStallSpent, tierFor } from './gate'
@@ -21,6 +21,8 @@ import { actorOf, audit, confirm, inputsOf, isFromPerson, keepRecord } from './j
 import { modeCommand, modesPicker, workOf } from './work'
 import { costStep, EMPTY_COSTS } from './ledger'
 import type { Costs } from './ledger'
+import { attributionAllReport, handoffLines } from './memory'
+import { scanCredentials } from './scan'
 import {
   afterClose, auditCommand, closeChange, defectCommand, evalCommand, learnCommand, metricsCommand, papercutsCommand, pruneCommand, regressionsCommand, reportCommand,
 } from './learning'
@@ -35,7 +37,7 @@ import { candidateContext, checklistsCommand, selectedLists } from './checklists
 import { historyOf, taskFiles } from './evals'
 import { assumptionsOf, designNotes, parseFeatures, readyFeatures, specProblems, unmappedCriteria } from './spec'
 import {
-  attributionOf, brief, bump, cacheOf, clearKept, credentialNames, factsOf, fingerprintOf, git, judgeFeatureCheck, ledger, locate, tasksFactsOf, tasksProbe,
+  attributionAllNow, attributionOf, brief, bump, cacheOf, clearKept, credentialNames, factsOf, fingerprintOf, git, judgeFeatureCheck, ledger, locate, tasksFactsOf, tasksProbe,
   heldPolicy, metrics, note, policyInForce, questionsOf, record, refresh, run, save, saveCache, saveQuestions, snapshot, specDir,
   stateDirOf, stateRootOf, realRootOf, sweepCapped, sweepSpecsOf, verifyNow, withSnapshot, FRESH, SWEEP_CAP, loopOf,
 } from './state'
@@ -47,7 +49,7 @@ import { modePhase, since } from './statusbar'
 import { isAtLimit, limitDoctor, limitOn, unscopedFull } from './limits'
 import { continueCommand } from './rounds'
 import { learningDoctor, maybePropose, rulesCommand } from './learner'
-import { libraryCommand, libraryDoctor, saveSpec } from './librarycmd'
+import { libraryCommand, libraryDoctor, saveLesson, saveSpec } from './librarycmd'
 import { setup } from './setup'
 import { FEATURES, spec as specFile } from './templates'
 import { modesLabel, promoted } from './modes'
@@ -928,7 +930,8 @@ export async function briefFacts($: Engine, at: Place, loop: Loop): Promise<Brie
   const isStale = isHandoffStale(last, now, loop.tally.startedAt)
 
   return {
-    handoffTail: isStale ? [] : tailLines(handoff, 6),
+    // The last entry's objective, next step and decisions, never its file list; a facts-only entry, its last lines (specs/memory).
+    handoffTail: isStale ? [] : handoffLines(last),
     staleHandoff: isStale ? new Date(handoffTime(last)).toISOString().slice(0, 10) : null,
     phase: loop.phase,
     spec: loop.spec,
@@ -1205,6 +1208,7 @@ async function meterLines($: Engine, at: Place): Promise<string[]> {
     `  cache misses recorded: ${n('cache-miss')}${n('cache-devloop-change') > 0 ? `; caused by devloop's own prefix changing (a bug): ${n('cache-devloop-change')}` : ''}`,
     ...cacheReport(await cacheOf($, at.root)),
     ...attributionReport(await attributionOf($, at.root)),
+    ...attributionAllReport(await attributionAllNow($, at.root)),
   ]
 }
 
@@ -1360,9 +1364,24 @@ export async function command($: Engine, e: CommandRunInput, turnId: string | nu
       if (arg === '') {
         return { text: 'Say what went wrong: /devloop lesson <text>.' }
       }
-      await record($, at.root, 'lesson', arg.toLowerCase().slice(0, 60), arg)
+      // A lesson with a credential in it is kept nowhere, whoever sent it: not in the ledger, the memory or the library (specs/memory).
+      if (scanCredentials([{ file: 'lesson', line: 1, text: arg }]).length > 0) {
+        return { text: 'Not recorded: the credential scan found a credential in the text. Say the lesson without the value.' }
+      }
+      // Remembered as a person's only when a person typed it: an agent's lesson with the same words is another item (specs/memory).
+      const isPerson = isFromPerson(e)
+      await record($, at.root, 'lesson', arg.toLowerCase().slice(0, 60), arg, isPerson ? true : undefined)
+      const recorded = 'Recorded. /devloop learn groups lessons that repeat.'
+      // A person's lesson goes to the spec library too, once, unless the policy keeps the library off.
+      if (!isPerson || cfg.library.save === 'off') {
+        return { text: recorded }
+      }
+      const saved = await saveLesson($, at, arg, await $.clock.now()).catch(() => ({ kind: 'failed' as const, file: '' }))
+      const ending = saved.kind === 'saved'
+        ? ` Also saved to the spec library's lessons: ${saved.file}.`
+        : saved.kind === 'known' ? ` Already in the spec library's lessons: ${saved.file}.` : ' The spec library\'s lessons could not be written.'
 
-      return { text: 'Recorded. /devloop learn groups lessons that repeat.' }
+      return { text: `${recorded}${ending}` }
     }
     case 'eval':
       return evalCommand($, at, cfg, rest, e)
