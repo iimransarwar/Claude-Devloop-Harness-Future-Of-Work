@@ -24,6 +24,13 @@ export function isFromPerson(e: CommandRunInput): boolean {
   return ['composer', 'bridge'].includes((e.origin as { kind?: string } | undefined)?.kind ?? '')
 }
 
+/**
+ * A /devloop command run for the person, as if typed by them: a pane
+ * button's press, whose hand the press is, or an offer they said yes to.
+ */
+export const personsCommand = (text: string): CommandRunInput =>
+  ({ command: 'devloop', args: text, origin: { kind: 'composer' }, presentation: { isFullscreen: false, columns: 80 } }) as CommandRunInput
+
 /** Who a command came from, as the audit trail names it: a person (by origin), or what the origin says it is. */
 export function actorOf(e: CommandRunInput): Actor {
   const origin = (e.origin as { kind?: string; name?: string } | undefined) ?? {}

@@ -13,6 +13,7 @@ import {
 } from './followup'
 import type { Followups, PrView, Step } from './followup'
 import { audit } from './journal'
+import { offerIdle } from './offering'
 import type { Actor } from './records'
 import { currentBranch, git, mainRootOf, policyInForce, record } from './state'
 import type { Engine, Place } from './state'
@@ -325,6 +326,10 @@ async function pollRoot($: Engine, at: Place): Promise<boolean> {
     $.ui.toast(toastText(step), { timeoutMs: 15_000 })
     // Wakes the builder with a turn of its own once the session is idle; nothing waited for it.
     void $.prompt.submit({ text: wakeText(step, logs) }).catch(() => undefined)
+  }
+  // A pull request merged is an event the person may be offered something for (specs/elicitation).
+  if (steps.some(one => one.end === 'merged')) {
+    await offerIdle($, at).catch(() => undefined)
   }
 
   return watches.some(one => one.status === 'watching')

@@ -1,0 +1,171 @@
+// Offers (specs/elicitation): where devloop used to tell the person to type a
+// command, it asks them in a dialog and runs that command on their yes. This
+// half is pure: which offers are due and in what order, how each is worded,
+// and the record of the events already answered. hooks/offering.ts asks them.
+
+import type { Loop } from '../types'
+import type { Learned } from './autolearn'
+import type { Config } from './config'
+import type { Watch } from './followup'
+
+export type OfferKind = 'budget' | 'continue' | 'verify' | 'decisions' | 'tests' | 'approve' | 'open-spec' | 'review' | 'done' | 'promote' | 'proposals' | 'eval'
+
+/** The order offers due together are asked in. */
+export const OFFER_ORDER: readonly OfferKind[] = ['budget', 'continue', 'verify', 'decisions', 'tests', 'approve', 'open-spec', 'review', 'done', 'promote', 'proposals', 'eval']
+
+/** The option that decides nothing; first wherever the yes relaxes a guard or spends the person's say. */
+export const NOT_NOW = 'Not now'
+
+/** How many answered events are kept, the newest last. */
+export const ANSWERS_KEPT = 200
+
+/** One event answered: an event is the pair of its kind and its key. */
+export type Answered = { kind: OfferKind; key: string; answer: 'yes' | 'no'; at: number }
+
+/** The `offers:<root>` record. */
+export type Offers = {
+  shape: 'offers-1'
+  answered: Answered[]
+  /** The builder's proposal of spec mode, until it is answered or a spec opens. */
+  openSpec: { name: string; why: string; at: number } | null
+  /** A change of model seen at a session's start, until it is answered. */
+  model: { from: string; to: string; at: number } | null
+}
+
+export const EMPTY_OFFERS: Offers = { shape: 'offers-1', answered: [], openSpec: null, model: null }
+
+const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v)
+
+const isAnsweredEntry = (v: unknown): v is Answered =>
+  isRecord(v) && typeof v.kind === 'string' && (OFFER_ORDER as readonly string[]).includes(v.kind) && typeof v.key === 'string' && (v.answer === 'yes' || v.answer === 'no') && typeof v.at === 'number'
+
+/** The record as stored; another shape, or none, reads as empty. */
+export function offersOf(stored: unknown): Offers {
+  if (!isRecord(stored) || stored.shape !== 'offers-1') {
+    return EMPTY_OFFERS
+  }
+  const { openSpec, model } = stored
+
+  return {
+    shape: 'offers-1',
+    answered: Array.isArray(stored.answered) ? stored.answered.filter(isAnsweredEntry) : [],
+    openSpec: isRecord(openSpec) && typeof openSpec.name === 'string' && typeof openSpec.why === 'string' && typeof openSpec.at === 'number' ? { name: openSpec.name, why: openSpec.why, at: openSpec.at } : null,
+    model: isRecord(model) && typeof model.from === 'string' && typeof model.to === 'string' && typeof model.at === 'number' ? { from: model.from, to: model.to, at: model.at } : null,
+  }
+}
+
+/** Whether this event was answered already, either way. */
+export const isAnswered = (offers: Offers, kind: OfferKind, key: string): boolean =>
+  offers.answered.some(one => one.kind === kind && one.key === key)
+
+/** The record with one more answer, the newest last; answering a proposed spec or a change of model clears it. */
+export function withAnswer(offers: Offers, kind: OfferKind, key: string, answer: 'yes' | 'no', at: number): Offers {
+  return {
+    ...offers,
+    answered: [...offers.answered.filter(one => one.kind !== kind || one.key !== key), { kind, key, answer, at }].slice(-ANSWERS_KEPT),
+    openSpec: kind === 'open-spec' ? null : offers.openSpec,
+    model: kind === 'eval' ? null : offers.model,
+  }
+}
+
+/**
+ * Words another agent wrote, made one line before they are placed in a
+ * dialog or a turn's text: every run of white space one space, control
+ * characters removed, then cut.
+ */
+export const oneLine = (text: string, max: number): string =>
+  text.replace(/\s+/g, ' ').replace(/[\u0000-\u001f\u007f-\u009f]/g, '').replace(/ {2,}/g, ' ').trim().slice(0, max)
+
+/** A spec's folder name as /devloop spec makes it from what was typed; empty when nothing is left. */
+export const specSlug = (raw: string): string =>
+  raw.trim().toLowerCase().replace(/[^a-z0-9-]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 48)
+
+/** The spec name a reason suggests: its leading `<name>:`, else its first three words slugged; and the reason without that prefix. */
+export function specNameOf(reason: string): { name: string; why: string } {
+  const named = /^([a-z0-9][a-z0-9-]{0,47}):\s/.exec(reason)
+  if (named !== null) {
+    return { name: named[1] ?? '', why: oneLine(reason.slice(named[0].length), 200) }
+  }
+
+  return { name: specSlug(reason.trim().split(/\s+/).slice(0, 3).join(' ')), why: oneLine(reason, 200) }
+}
+
+/** What the builder is told when a person settles findings that waited on them: `/devloop findings resolve`, and the decisions offer. */
+export const settledText = (ids: readonly string[], note: string): string =>
+  `The person settled ${ids.join(', ')} as decided: "${(note.split('\n')[0] ?? '').slice(0, 300)}". They no longer block the change. Carry on with what waited on them; if nothing did, say where the change stands in a line or two.`
+
+/** What the builder is told when the person raised the cost cap. */
+export const budgetText = (usd: number): string =>
+  `The person raised this session's cost cap to about $${usd.toFixed(2)}. Carry on with what the cap stopped; if it stopped nothing, say so in one line.`
+
+/** What a safe point reads, once more after each answer. */
+export type OfferFacts = {
+  loop: Loop
+  /** The policy in force. */
+  cfg: Config
+  offers: Offers
+  /** The branch checked out, as the safe point last read it. */
+  branch: string | null
+  learned: Learned
+  /** The newest watch of `followups:<root>`, or null. */
+  watch: Watch | null
+  /** In the spec phase, SPEC.md and features.json as they are now; null in any other phase. */
+  spec: { text: string; features: string } | null
+  /** Whether `<root>/evals/tasks` exists: read only while a change of model waits. */
+  hasEvalTasks: boolean
+}
+
+/** What each kind's yes needs beside its key, fixed when the offer is worded, so the yes does what the dialog said. */
+export type OfferData = {
+  budget: { cap: number; raised: number }
+  promote: { id: string }
+}
+
+/**
+ * One offer due. `own`: the offer opens the dialog it words here; `command`:
+ * it runs the person's command, whose confirmation is the dialog (the
+ * question and options here are that dialog's, for the record).
+ */
+export type Offer = {
+  [K in keyof OfferData]: { kind: K; key: string; question: string; options: string[]; yes: string; dialog: 'own' | 'command'; data: OfferData[K] }
+}[keyof OfferData]
+
+type Due<K extends keyof OfferData> = (facts: OfferFacts) => Extract<Offer, { kind: K }> | null
+
+const money = (usd: number): string => `$${usd.toFixed(2)}`
+
+/** Each kind's facts, wording and key; an offer whose kind is not listed is never due. */
+const DUE: { [K in keyof OfferData]: Due<K> } = {
+  budget: ({ loop, cfg }) => {
+    const cap = loop.budgetUsd ?? cfg.budgetUsd
+    if (!loop.isOverBudget || cap === null) {
+      return null
+    }
+    const raised = cap * 2
+
+    return {
+      kind: 'budget', key: cap.toFixed(2), dialog: 'own', data: { cap, raised },
+      question: `The session's cost cap of ${money(cap)} is reached (an estimate). Raise it to ${money(raised)}? The guards refuse work past the cap.`,
+      options: [NOT_NOW, 'Raise the cap'], yes: 'Raise the cap',
+    }
+  },
+  promote: ({ learned, cfg, offers }) => {
+    const rule = learned.rules.find(one => one.status === 'trial' && one.isTold && !cfg.rules.some(each => each.id === one.id) && !isAnswered(offers, 'promote', one.id))
+
+    return rule === undefined ? null : {
+      kind: 'promote', key: rule.id, dialog: 'command', data: { id: rule.id },
+      question: `Promote trial rule ${rule.id} to blocking (refuse) on this machine?`, options: ['Promote it', 'Keep it on trial'], yes: 'Promote it',
+    }
+  },
+}
+
+/** The offers due now, in `OFFER_ORDER`: each one whose facts hold and whose event has no answer yet. */
+export function dueOffers(facts: OfferFacts): Offer[] {
+  const due = DUE as Partial<Record<OfferKind, (facts: OfferFacts) => Offer | null>>
+
+  return OFFER_ORDER.flatMap(kind => {
+    const one = due[kind]?.(facts) ?? null
+
+    return one === null || isAnswered(facts.offers, one.kind, one.key) ? [] : [one]
+  })
+}

@@ -152,6 +152,13 @@ export type Config = {
    */
   library: { save: 'auto' | 'off' }
   /**
+   * Elicitation (specs/elicitation): `start` lets a person's command that
+   * hands the builder work start the builder's turn by itself; `offers` lets
+   * devloop ask the person in a dialog where it would tell them to type a
+   * command, and run it on their yes.
+   */
+  elicitation: { start: 'on' | 'off'; offers: 'on' | 'off' }
+  /**
    * Work modes (docs/superpowers/specs/2026-11-29-adaptive-mode-design.md):
    * `auto` suggests a switch (`suggest`), applies a rail-adding one by itself
    * (`apply`), or keeps the kind of work as it is (`off`); where plans,
@@ -265,6 +272,7 @@ export const DEFAULTS: Config = {
   // Learning runs by itself, but its proposer only once, when a change closes: never at the end of every turn.
   learning: { auto: 'trial', repeats: 3, promoteHits: 3, maxTrial: 20, maxRuns: 3, at: 'close' },
   library: { save: 'auto' },
+  elicitation: { start: 'on', offers: 'on' },
   modes: { auto: 'apply', plans: ['docs/**/plans/*.md', 'plans/*.md', 'PLAN.md'], migrations: ['**/migrations/**', '**/migrate/**', '**/*.sql'], references: ['reference/**'], modelCalls: 10, relaxable: ['docs', 'spike', 'light'] },
 }
 
@@ -1008,6 +1016,37 @@ function library(v: unknown, errors: string[]): Config['library'] {
   return { save: 'off' }
 }
 
+/**
+ * elicitation (specs/elicitation): `start` and `offers`, each `on` or `off`;
+ * a field left out is on. A value in error takes `off`, the reading that
+ * starts nothing and asks nothing by itself.
+ */
+function elicitation(v: unknown, errors: string[]): Config['elicitation'] {
+  if (v === undefined) {
+    return DEFAULTS.elicitation
+  }
+  if (!isObject(v)) {
+    errors.push('elicitation: expected { "start": "on" | "off", "offers": "on" | "off" }; using "off"')
+
+    return { start: 'off', offers: 'off' }
+  }
+  errors.push(...unknownKeys(v, ['start', 'offers'], 'elicitation.'))
+  const half = (field: 'start' | 'offers'): 'on' | 'off' => {
+    const one = v[field]
+    if (one === undefined) {
+      return DEFAULTS.elicitation[field]
+    }
+    if (one === 'on' || one === 'off') {
+      return one
+    }
+    errors.push(`elicitation.${field}: expected "on" or "off"; using "off"`)
+
+    return 'off'
+  }
+
+  return { start: half('start'), offers: half('offers') }
+}
+
 const KNOWN = [
   ...(Object.keys(DEFAULTS) as (keyof Config)[]),
   ...RESERVED,
@@ -1132,6 +1171,7 @@ export function parseConfig(text: string): Parsed {
     testing: testing(raw.testing, errors),
     learning: learning(raw.learning, errors),
     library: library(raw.library, errors),
+    elicitation: elicitation(raw.elicitation, errors),
     modes: modes(raw.modes, errors),
   }
 

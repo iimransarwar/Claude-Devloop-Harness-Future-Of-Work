@@ -38,7 +38,8 @@ import { askPending, decideMode, hintLine, modeCommand, modeLine, notePlan, note
 import { hasMode, modeWriteRefusal, ownWork } from './modes'
 import { checksForChange, isAtLimit, limitLines, NO_LIMIT } from './limits'
 import { countFailedRound, limitNow, notePassing, reachLimit } from './rounds'
-import { audit, auditOf, isFromPerson, keepRecord, listOf, meterCost } from './journal'
+import { audit, auditOf, isFromPerson, keepRecord, listOf, meterCost, personsCommand } from './journal'
+import { bindSession, offerAt, offerIdle, startTurn } from './offering'
 import { hit, papercutGroups, papercutGroup, PAPERCUTS_PER_TURN } from './ledger'
 import type { Hits, Papercut, PapercutClose, Tombstone } from './ledger'
 import { attributionAllReport, fileRecall, recallLines } from './memory'
@@ -372,7 +373,30 @@ async function answerCommand($: Engine, e: CommandRunInput, turnId: string | nul
     await openForPerson($, e)
   }
 
-  return answer
+  return startsTurn($, e, turnId, answer)
+}
+
+/**
+ * A person's command that hands the builder work, typed while no turn runs,
+ * starts the builder's turn with that work by itself (specs/elicitation,
+ * `elicitation.start`): its context leaves the answer. Otherwise, or where
+ * the engine would not queue the turn, the answer is returned as it is, its
+ * context attached as before.
+ */
+async function startsTurn($: Engine, e: CommandRunInput, turnId: string | null, answer: CommandRunResult): Promise<CommandRunResult> {
+  const context = answer.context ?? []
+  if (context.length === 0 || turnId !== null || !isFromPerson(e)) {
+    return answer
+  }
+  const at = await locate($).catch(() => null)
+  const policy = at === null ? null : await policyInForce($, at).catch(() => null)
+  if (policy?.cfg.elicitation.start !== 'on' || !(await startTurn($, context.join('\n\n'), `Typed /${e.command} ${e.args}`.trim()))) {
+    return answer
+  }
+  const rest = { ...answer }
+  delete rest.context
+
+  return rest
 }
 
 /** Registers every tool, the same specs in every session (see TOOL_SPECS). */
@@ -777,10 +801,6 @@ let activityTimer: { cancel: () => void } | undefined
 /** The pane's command buttons, by key: the words /devloop runs for each. */
 const PRESS_COMMANDS: Readonly<Record<string, string>> = { verify: 'verify', 'tests-verify': 'verify', review: 'review', 'review-run': 'review', status: 'status' }
 
-/** A pane button's command as /devloop answers it: typed by the person, whose hand the press is. */
-const personsCommand = (text: string): CommandRunInput =>
-  ({ command: 'devloop', args: text, origin: { kind: 'composer' }, presentation: { isFullscreen: false, columns: 80 } }) as CommandRunInput
-
 /** The pane buttons' commands still running, by the words each runs (`verify`, `review`). */
 const pressing = new Map<string, Promise<void>>()
 
@@ -1144,6 +1164,10 @@ export const register: Register = on => {
   let turnId: string | null = null
   /** Whether the main loop has no turn going: a background failure may wake it then (rule 2). */
   const isIdle = (): boolean => turnId === null
+  // The offers (specs/elicitation) ask at an event while idle, and a turn devloop starts is a person's at its stop.
+  bindSession(isIdle, isOn => {
+    live.isPersonTurn = isOn
+  })
 
   on('session.start', async ($, e, next) => {
     await $.command.register({
@@ -1246,7 +1270,7 @@ export const register: Register = on => {
       return next(e)
     }
     const cfg = policy.cfg
-    const loop = await save($, at.root, before => ({ ...before, verify: { ...before.verify, rounds: 0, blockedTree: null }, blocked: null, refusals: { rule: '', count: 0 } }))
+    let loop = await save($, at.root, before => ({ ...before, verify: { ...before.verify, rounds: 0, blockedTree: null }, blocked: null, refusals: { rule: '', count: 0 } }))
     // What the person asked for is kept with the change (specs/request-coverage): written here and nowhere else.
     // Whether a change is open is read from the tree as it stands now, so a change that shipped starts a new set.
     // A tree that could not be read (the look failed, or git gave no tree) never does: the kept messages stand (review finding F7).
@@ -1263,6 +1287,11 @@ export const register: Register = on => {
     // A switch approved at the last stop is said with this prompt, as one approved now is.
     const switched = askedNow ?? live.modeSwitchSaid
     live.modeSwitchSaid = null
+    // The offers due (specs/elicitation) are asked too, while the person is here: what a yes hands the builder goes with this prompt.
+    const offered = await offerAt($, at, cfg, 'prompt', { turnId, branch: seen?.snap.branch }).catch(() => ({ texts: [] as string[], asked: 0 }))
+    if (offered.asked > 0) {
+      loop = await loopOf($)
+    }
     // Grounding (DESIGN 4.15): a person's question of fact gets one line of context, and its stop the backstop.
     const isQuestion = groundingMode(cfg) !== 'off' && isQuestionOfFact(e.text, cfg.grounding.also, cfg.grounding.never)
     live.grounding = { ...live.grounding, turn: null, isPending: true, isQuestion, prompt: firstLine(e.text), looks: 0, isRefused: false, isDone: false, startTree: live.lastStopTree ?? loop.tree }
@@ -1368,7 +1397,7 @@ export const register: Register = on => {
       live.thread.isRecalled = live.thread.recallTries >= 2
     }
 
-    const added = [...(out.text === null ? [] : [out.text]), ...(isQuestion ? [`devloop: ${NUDGE}`] : [])]
+    const added = [...(out.text === null ? [] : [out.text]), ...(isQuestion ? [`devloop: ${NUDGE}`] : []), ...offered.texts]
 
     return added.length === 0 ? next(e) : next({ ...e, context: [...(e.context ?? []), ...added] })
   }).catch((_, e, next) => next(e))
@@ -2281,6 +2310,12 @@ export const register: Register = on => {
       $.ui.toast(`devloop: the .tasks session check fails: ${exit.slice(0, 160)}`, { timeoutMs: 12_000 })
     }
     const cfg = ((await policyInForce($, at, snap)) ?? first).cfg
+    // The offers due (specs/elicitation): asked last on every path that lets the turn end, so what they read is this stop's.
+    const ending = async (result: typeof below): Promise<typeof below> => {
+      await offerAt($, at, cfg, 'stop', { turnId: current, branch: snap.branch }).catch(() => undefined)
+
+      return result
+    }
     // The loop limit (DESIGN 4.16): at the limit the turn may end, once, with its message added; nothing more is handed back.
     // Light mode (the person's): no checks at this stop, none started in the background, and no review.
     const isLight = hasMode(workOf(loop), 'light')
@@ -2291,7 +2326,7 @@ export const register: Register = on => {
       await notePassing($, at, snap).catch(() => undefined)
       const told = await reachLimit($, at, cfg, snap.branch)
 
-      return told === null ? result : { ...result, additionalContext: [...(result.additionalContext ?? []), told] }
+      return ending(told === null ? result : { ...result, additionalContext: [...(result.additionalContext ?? []), told] })
     }
     // The builder said it is blocked: it may stop, and the person was told.
     if (loop.blocked !== null || cfg.verify.length === 0 || isLight) {
@@ -2331,7 +2366,7 @@ export const register: Register = on => {
       await maybeReview($, at, cfg, after)
       await atTurnEnd($, at, cfg, snap.tree, isIdle)
 
-      return { ...below, additionalContext: [...(below.additionalContext ?? []), `devloop: verification could not run, so the stop is not blocked and no fix round is spent. ${advice}`] }
+      return ending({ ...below, additionalContext: [...(below.additionalContext ?? []), `devloop: verification could not run, so the stop is not blocked and no fix round is spent. ${advice}`] })
     }
     let failure: { output: string; isRepeat: boolean; saved: string | null } | null = ran.isPassing ? null : { output: ran.output, isRepeat, saved: ran.saved }
     if (failure === null && after.phase === 'build') {
@@ -2363,7 +2398,7 @@ export const register: Register = on => {
     if (after.phase === 'spec') {
       await atTurnEnd($, at, cfg, snap.tree, isIdle)
 
-      return below
+      return ending(below)
     }
     // The same check failed twice in a row the same way: the harness writes the lesson itself (DESIGN 4.17, decision 1).
     if (failure.isRepeat && ran.failed !== null && cfg.learning.auto !== 'off') {
@@ -2423,11 +2458,16 @@ export const register: Register = on => {
       // A shadow reviewer may answer after its round settled: finishReview counts it (B2.1 F11).
       if (cfg !== null && isReviewerAgent(loop, e.agentId)) {
         await finishReview($, at, e.agentId, e.answer, e.isAborted)
+        // A round that settled (passed, failed or stopped) is an event the person may be offered something for; a shadow's late answer is not.
+        if (loop.review.status === 'running' && (await loopOf($)).review.status !== 'running') {
+          await offerIdle($, at, cfg).catch(() => undefined)
+        }
       } else if (cfg !== null && loop.evalRun?.current?.agentId === e.agentId) {
         await finishEval($, at, cfg, e.isAborted)
       } else if (cfg !== null && isLearnerAgent(loop, e.agentId)) {
         // The proposer's answer is read into proposals and trial rules; none of its text goes back to the builder (DESIGN 4.17).
         await finishProposer($, at, cfg, e.agentId, e.answer, e.isAborted).catch(() => undefined)
+        await offerIdle($, at, cfg).catch(() => undefined)
       }
     } else {
       const ended = e.turnId

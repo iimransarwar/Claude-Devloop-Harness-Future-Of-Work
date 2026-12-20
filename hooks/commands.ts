@@ -53,6 +53,7 @@ import { libraryCommand, libraryDoctor, saveLesson, saveSpec } from './librarycm
 import { setup } from './setup'
 import { FEATURES, spec as specFile } from './templates'
 import { modesLabel, promoted } from './modes'
+import { settledText, specSlug } from './offers'
 
 export const HELP = `/devloop                 where the change stands and what the gate still needs
 /devloop init            set this repository up for the loop
@@ -190,7 +191,7 @@ async function status($: Engine, at: Place, cfg: Config): Promise<Answer> {
 }
 
 async function startSpec($: Engine, at: Place, raw: string, e: CommandRunInput): Promise<Answer> {
-  const name = raw.trim().toLowerCase().replace(/[^a-z0-9-]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 48)
+  const name = specSlug(raw)
   if (name === '') {
     return { text: 'Give the spec a short name: /devloop spec <name>.' }
   }
@@ -706,12 +707,17 @@ async function findings($: Engine, at: Place, cfg: Config, words: readonly strin
       return { text: `${waiting.join(', ')} stay open.` }
     }
     const said: string[] = []
+    const settled: string[] = []
     for (const one of waiting) {
-      said.push(await resolveFinding($, at, one, note))
+      const line = await resolveFinding($, at, one, note)
+      said.push(line)
+      if (/ is resolved/.test(line)) {
+        settled.push(one)
+      }
       await audit($, at.root, 'finding-resolved', actorOf(e), one, (await loopOf($)).tree, note.slice(0, 200))
     }
 
-    return { text: said.join('\n') }
+    return settled.length === 0 ? { text: said.join('\n') } : { text: said.join('\n'), context: [settledText(settled, note)] }
   }
   if (!/^F\d+$/i.test(id) || text === '') {
     return { text: 'Name the finding and what was decided: /devloop findings resolve F3 <note>, or all of them at once: /devloop findings resolve all <note>.' }
@@ -721,11 +727,12 @@ async function findings($: Engine, at: Place, cfg: Config, words: readonly strin
   }
 
   const said = await resolveFinding($, at, id, text)
-  if (/ is resolved/.test(said)) {
-    await audit($, at.root, 'finding-resolved', actorOf(e), id.toUpperCase(), (await loopOf($)).tree, text.split('\n')[0]?.slice(0, 200) ?? '')
+  if (!/ is resolved/.test(said)) {
+    return { text: said }
   }
+  await audit($, at.root, 'finding-resolved', actorOf(e), id.toUpperCase(), (await loopOf($)).tree, text.split('\n')[0]?.slice(0, 200) ?? '')
 
-  return { text: said }
+  return { text: said, context: [settledText([id.toUpperCase()], text)] }
 }
 
 const BRANCHES = `
