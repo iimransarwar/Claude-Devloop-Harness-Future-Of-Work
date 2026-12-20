@@ -28,7 +28,13 @@ their yes. Every typed command still works.
   failed) and `hooks/coord.ts` (a pull request's checks). The `prompt.submit`
   hook returns early for a prompt whose origin is not `composer`, `bridge` or
   `sdk`, so such a turn is not a person's turn (`live.isPersonTurn` stays
-  false) and gets none of devloop's prompt context.
+  false) and gets none of devloop's prompt context. The engine refuses the
+  call from a `command.run` hook and from a `classic.Stop` hook, with or
+  without `consent` in the test host (`prompt.submit: called from a
+  command.run hook, it would wait on the turn this hook is holding; submit
+  from a later event`); a call from a timer's callback (`$.clock.after`,
+  as `hooks/coord.ts` sets one for its polls) is outside any hook and is
+  taken. Both were tried against the test host on 2026-12-20.
 - **Dialogs.** `$.ui.ask(question, options)` asks the person and answers the
   label they picked or the text they typed under Other; `confirm($, question,
   yes, no)` in `hooks/journal.ts` wraps it (anything but `yes`, or a dialog
@@ -73,10 +79,14 @@ their yes. Every typed command still works.
   and `w.onAsk` runs before each answer is read, `w.submitted` keeps each
   `$.prompt.submit` text (a person's `prompt($)` included), `w.contexts`
   each prompt's attached context, `w.toasts`, `w.store`. A test's session is
-  idle unless it calls `$.turn.start`.
+  idle unless it calls `$.turn.start`. A timer runs only in a test that
+  takes the kit's mock clock (`mock.clock(on, { now })` with `world(on,
+  config, { isClockMocked: true })`, as `tests/d2.test.ts` does) and moves
+  it with `clock.advance(ms)`; in any other test `$.clock.after` sets
+  nothing and its callback never runs.
 
 ## Stack
-None: the change adds no dependency and relies on no new engine call; it uses `$.ui.ask`, `$.prompt.submit`, `$.session.append`, `$.store` and `$.fs.exists`, which the plugin already calls.
+None: the change adds no dependency and relies on no new engine call; it uses `$.ui.ask`, `$.prompt.submit`, `$.clock.after`, `$.session.append`, `$.store` and `$.fs.exists`, which the plugin already calls.
 
 ## Constraints
 - A person holds the keys (DESIGN principle 3): nothing in this change lets
@@ -207,7 +217,7 @@ flowchart TD
   P[person] -->|types a command| AC[answerCommand in register.tsx]
   AC --> CMD[command in commands.ts]
   CMD -->|text and context| AC
-  AC -->|context, no turn running| SUB[prompt.submit starts a turn]
+  AC -->|context, no turn running| SUB[a timer's prompt.submit starts a turn]
   P -->|answers a dialog| RUN[offer runner in offering.ts]
   SP[safe points: prompt, turn end, idle event] --> RUN
   RUN --> DUE[dueOffers in offers.ts, pure]
@@ -289,12 +299,22 @@ Each offer's event key (the text after the kind):
 **A command's context (criteria 1 to 3).** After `command` answers, when the
 command came from a person (`isFromPerson`), `turnId` is null,
 `elicitation.start` is `on` and the answer has context, `answerCommand`
-calls `$.prompt.submit({ text })` without awaiting it, where `text` is the
-context lines joined by a blank line, marks the turn as a person's
-(`live.isPersonTurn = true`; the mark is taken back if the submit rejects),
-and returns the answer without `context`. The offer runner starts a turn
-the same way.
-Otherwise the answer is returned as it is.
+starts a turn with `text`, the context lines joined by a blank line, and
+returns the answer without `context`. Otherwise the answer is returned as
+it is.
+
+**Starting a turn.** One function, `startTurn($, text)` in
+`hooks/offering.ts`, used by `answerCommand` and by the offer runner at
+safe points 2 and 3. It marks the turn as a person's (`live.isPersonTurn =
+true`) and sets a timer, `$.clock.after(0, …)`, whose callback calls
+`$.prompt.submit({ text })` without awaiting it. The engine refuses that
+call from the hook itself (Context); the timer fires once the hook has
+answered, outside any hook, and the prompt then starts a turn as soon as
+the session is idle. If the submit rejects, the mark is taken back and the
+text is appended to the session (`$.session.append`), so it reaches the
+builder at the next turn. The call sends no `consent`: the turn is
+devloop's message to the builder, as a fix hand-back is, and gains no
+standing in the engine's permission checks from the person's yes.
 
 ```mermaid
 sequenceDiagram
@@ -305,7 +325,7 @@ sequenceDiagram
   H->>P: dialog Approve or Not yet
   P->>H: Approve
   H->>P: answer text, spec approved
-  H->>B: prompt.submit with the approval context
+  H->>B: a timer's prompt.submit with the approval context
   B->>H: turn ends, Stop
   H->>P: next due offer, if any
 ```
@@ -548,9 +568,14 @@ passed: npm test`, `devloop: Review round 1 of 2 started …`).
 - **An existing test that reads a command's `context`** (the commands of
   criteria 1 and 2; known today: `tests/autolearn.test.ts` near lines 244
   and 459 and `tests/c2.test.ts` near line 229 read `learn`'s, and the whole
-  suite's run names any other) sees it on a started turn instead when it types the
-  command as a person with no turn running: the build updates those tests
-  and names each in its report.
+  suite's run names any other) no longer finds it in the answer when it
+  types the command as a person with no turn running: the build moves each
+  such test to the mock clock and asserts the same text on the started turn
+  (`w.submitted`), and names each in its report.
+- **A session with no working timer**: none is known; the engine's clock is
+  the one the follow-up polls already use. In a test without the mock
+  clock the timer never fires, so the text reaches nobody: a test that
+  cares takes the mock clock.
 
 ### Security and performance
 - Who may answer: only the person at the session, through `$.ui.ask`. An
@@ -563,7 +588,8 @@ passed: npm test`, `devloop: Review round 1 of 2 started …`).
   of it. [ASSUMED high: a proposal the person approves in the dialog, having been shown its whole text, is handed to the builder as written; until now no proposer text reached the builder at all.]
 - Whose key: [ASSUMED high: a dialog devloop opens by itself and a person answers counts as that person's key under principle 3, so approving a spec, raising the cost cap, allowing more failed rounds, accepting findings and accepting changed tests no longer need a typed command first.]
 - Spend: [ASSUMED high: after a person's deciding command or yes, the builder's turn starts by itself and spends tokens without a further prompt; `"elicitation": { "start": "off" }` turns that off.]
-- [ASSUMED medium: `$.prompt.submit` called from a command's handler starts the turn once the command has answered, as it does from the review, background and follow-up hooks.]
+- A turn is started from a zero-delay timer, not from the hook: the person chose this on 2026-12-20, after the build found the engine refuses a submit from a command's or a stop's hook. Tried against the test host: a timer set in a command's hook and one set in a stop's hook each start the turn once the clock moves.
+- [ASSUMED medium: in a real session a zero-delay `$.clock.after` set in a command's or a stop's hook fires after that hook has answered, as it does under the test kit's mock clock.]
 - [ASSUMED medium: `$.ui.ask` may be opened from a hook that runs while the session is idle (a review settling, a proposer finishing).]
 - [ASSUMED medium: the approval's checks may run unasked, in the background, once per spec text, when the spec has no template text left.]
 - [ASSUMED low: the cap is raised to twice its value; another amount is typed with `/devloop budget <usd>`.]
@@ -580,8 +606,9 @@ passed: npm test`, `devloop: Review round 1 of 2 started …`).
 - **Event**: one occurrence an offer is about, named by its kind and key.
 - **Safe point**: a person's prompt, the end of a person's or a started
   turn, or an event while no turn runs.
-- **Started turn**: a turn devloop starts with `$.prompt.submit` after a
-  person's command or yes; at its end it is treated as a person's turn.
+- **Started turn**: a turn devloop starts, from a zero-delay timer's
+  `$.prompt.submit`, after a person's command or yes; at its end it is
+  treated as a person's turn.
 - **Turn text**: what a started turn's prompt says.
 - **Own dialog / the command's dialog**: whether the offer words the dialog
   or reuses the confirmation its command already asks.
@@ -598,7 +625,7 @@ passed: npm test`, `devloop: Review round 1 of 2 started …`).
   answered by habit: a quick yes decides what was not read
   (specs/elicitation)`.
 - The engine calls are assumed to behave from these hooks as they do from
-  the ones that already use them (the three medium assumptions). The test
+  the ones that already use them (the medium assumptions). The test
   kit stands in for the engine, so criteria 1 and 4 also need one look in a
   real session (Notes for the reviewer).
 - A started turn spends tokens. A person who wanted to stop after deciding

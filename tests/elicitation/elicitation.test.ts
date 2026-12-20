@@ -1,4 +1,4 @@
-import { describe, expect, test } from 'claude-code/testing'
+import { describe, expect, mock, test } from 'claude-code/testing'
 
 import { parseConfig } from '../../hooks/config'
 import { approved, change, CONFIG, devloop, edit, prompt, start, stop, world } from '../world'
@@ -21,8 +21,28 @@ const AGENT = { kind: 'plugin', name: 'agent' } as const
 const run = async ($: Dollar, args: string, origin: { kind: string; name?: string } = PERSON): Promise<Answer> =>
   (await $.command.run({ command: 'devloop', args, origin: origin as never, presentation: { isFullscreen: false, columns: 80 } })) as Answer
 
-/** The turns devloop or a person started whose text matches. */
-const started = (w: World, text: RegExp): string[] => w.submitted.filter(one => text.test(one))
+/** The clock of each world made by `timed`. */
+const clocks = new WeakMap<World, ReturnType<typeof mock.clock>>()
+
+/**
+ * A world whose timers run when its clock moves: the kit's mock clock, set to
+ * the time a plain world starts at. devloop starts a turn from a zero-delay
+ * timer, which never fires in a plain world.
+ */
+function timed(on: Parameters<typeof world>[0], config: Parameters<typeof world>[1] = CONFIG): World {
+  const clock = mock.clock(on, { now: 1000 })
+  const w = world(on, config, { isClockMocked: true })
+  clocks.set(w, clock)
+
+  return w
+}
+
+/** The turns devloop or a person started whose text matches, once every timer that is due has fired. */
+const started = async (w: World, text: RegExp): Promise<string[]> => {
+  await clocks.get(w)?.advance(1)
+
+  return w.submitted.filter(one => text.test(one))
+}
 /** The dialogs asked whose question matches. */
 const asked = (w: World, question: RegExp): string[] => w.questions.filter(one => question.test(one))
 /** The options of the first dialog whose question matches, in the order offered. */
@@ -101,19 +121,19 @@ const PROMOTE = /^Promote trial rule learn-1 to blocking/
 
 describe('elicitation', () => {
   test('1: a person\'s approve starts the build turn by itself', async ($, on) => {
-    const w = world(on)
+    const w = timed(on)
     await start($)
     specFiles(w)
     await devloop($, 'spec login')
     w.answer = 'Approve'
     const said = await run($, 'approve')
     expect(said.text).toMatch(/Spec "login" approved/)
-    expect(started(w, /^The person approved the spec "login"\. Build it one failing feature at a time/)).toHaveLength(1)
+    expect(await started(w, /^The person approved the spec "login"\. Build it one failing feature at a time/)).toHaveLength(1)
     expect(said.context ?? []).toEqual([])
   })
 
   test('2: every other command that hands the builder work starts its turn', async ($, on) => {
-    const w = world(on)
+    const w = timed(on)
     w.store['ledger:/repo'] = REPEATS
     await start($)
     // findings resolve: the finding waits; the person leaves the dialog and settles it by command.
@@ -121,56 +141,56 @@ describe('elicitation', () => {
     await decisionWaiting($, w)
     w.answer = 'Resolve'
     expect(await devloop($, 'findings resolve F1 not needed for now')).toMatch(/F1 is resolved: not needed for now/)
-    expect(started(w, /^The person settled F1 as decided: "not needed for now"\. They no longer block the change\./)).toHaveLength(1)
+    expect(await started(w, /^The person settled F1 as decided: "not needed for now"\. They no longer block the change\./)).toHaveLength(1)
     // questions close
     expect(String((await $.tool.call({ tool: 'mcp__devloop__devloop_question', question: 'Which port?' })).result)).toMatch(/Recorded as Q1/)
     w.answer = 'Close it'
     expect(await devloop($, 'questions close Q1 8080')).toMatch(/Q1 is closed/)
-    expect(started(w, /^The person answered the open question Q1 \("Which port\?"\): 8080/)).toHaveLength(1)
+    expect(await started(w, /^The person answered the open question Q1 \("Which port\?"\): 8080/)).toHaveLength(1)
     // allow
     w.answer = 'Allow once'
     expect(await devloop($, 'allow src/gen/**')).toMatch(/is exempt from the guards until the next turn ends/)
-    expect(started(w, /^The person exempted "src\/gen\/\*\*" from the edit guards until the next turn ends\./)).toHaveLength(1)
+    expect(await started(w, /^The person exempted "src\/gen\/\*\*" from the edit guards until the next turn ends\./)).toHaveLength(1)
     // continue
     const more = await run($, 'continue 2')
     expect(more.text).toMatch(/2 more failed rounds allowed/)
-    expect(started(w, /^The person allowed 2 more failed rounds on this branch/)).toHaveLength(1)
+    expect(await started(w, /^The person allowed 2 more failed rounds on this branch/)).toHaveLength(1)
     expect(more.context ?? []).toEqual([])
     // learn
     expect(await devloop($, 'learn')).toMatch(/Failures seen more than once/)
-    expect(started(w, /propose the cheapest durable fix/)).toHaveLength(1)
+    expect(await started(w, /propose the cheapest durable fix/)).toHaveLength(1)
     // prune
     expect(await devloop($, 'prune')).toMatch(/What to weigh when pruning the harness/)
-    expect(started(w, /^The person is pruning the harness\./)).toHaveLength(1)
+    expect(await started(w, /^The person is pruning the harness\./)).toHaveLength(1)
     // spec
     specFiles(w)
     expect(await devloop($, 'spec login')).toMatch(/Spec "login" (started|reopened)/)
-    expect(started(w, /^The person started the spec "login"\. Follow the devloop:spec skill/)).toHaveLength(1)
+    expect(await started(w, /^The person started the spec "login"\. Follow the devloop:spec skill/)).toHaveLength(1)
   })
 
   test('3: a command typed mid-turn, by an agent, or declined starts no turn and keeps its context', async ($, on) => {
-    const w = world(on)
+    const w = timed(on)
     w.store['ledger:/repo'] = REPEATS
     await start($)
     // With no turn running, a person's command starts one.
     w.answer = 'Allow once'
     expect(await devloop($, 'allow src/a/**')).toMatch(/until the next turn ends/)
-    expect(started(w, /^The person exempted "src\/a\/\*\*"/)).toHaveLength(1)
+    expect(await started(w, /^The person exempted "src\/a\/\*\*"/)).toHaveLength(1)
     // While a turn runs, it does not: the context is attached, as before.
     await $.turn.start({ turnId: 'busy' } as never)
     const during = await run($, 'allow src/b/**')
     expect(during.text).toMatch(/until this turn ends/)
     expect((during.context ?? []).join('\n')).toMatch(/The person exempted "src\/b\/\*\*" from the edit guards until this turn ends\./)
-    expect(started(w, /src\/b\//)).toEqual([])
+    expect(await started(w, /src\/b\//)).toEqual([])
     await $.turn.complete({ answer: 'ok', durationMs: 1, isAborted: false, turnId: 'busy', reason: 'answer' } as never)
     // A command that did not come from a person starts nothing.
     const agents = await run($, 'learn', AGENT)
     expect((agents.context ?? []).join('\n')).toMatch(/propose the cheapest durable fix/)
-    expect(started(w, /propose the cheapest durable fix/)).toEqual([])
+    expect(await started(w, /propose the cheapest durable fix/)).toEqual([])
     // A confirmation the person declined decides nothing and starts nothing.
     w.answer = 'No'
     expect(await devloop($, 'allow src/c/**')).toMatch(/No exemption granted/)
-    expect(started(w, /src\/c\//)).toEqual([])
+    expect(await started(w, /src\/c\//)).toEqual([])
   })
 
   test('3 off: with elicitation.start off no turn is started, and an offer\'s turn text is appended', async ($, on) => {
@@ -179,7 +199,7 @@ describe('elicitation', () => {
     const wrong = parseConfig('{"elicitation":"yes"}')
     expect(wrong.cfg.elicitation).toEqual({ start: 'off', offers: 'off' })
     expect(wrong.errors).toContain('elicitation: expected { "start": "on" | "off", "offers": "on" | "off" }; using "off"')
-    const w = world(on, { ...CONFIG, elicitation: { start: 'off', offers: 'on' } })
+    const w = timed(on, { ...CONFIG, elicitation: { start: 'off', offers: 'on' } })
     await start($)
     expect(await status($)).not.toMatch(/devloop\.json: elicitation/)
     specFiles(w)
@@ -188,7 +208,7 @@ describe('elicitation', () => {
     const said = await run($, 'approve')
     expect(said.text).toMatch(/Spec "login" approved/)
     expect((said.context ?? []).join('\n')).toMatch(/^The person approved the spec "login"\./)
-    expect(started(w, /The person approved the spec/)).toEqual([])
+    expect(await started(w, /The person approved the spec/)).toEqual([])
     // An offer still asks; its turn text is added to the session and starts no turn.
     await capReached($, w)
     await prompt($, 'go on')
@@ -196,11 +216,11 @@ describe('elicitation', () => {
     await stop($)
     expect(asked(w, BUDGET)).toHaveLength(1)
     expect(w.appended.some(one => /^The person raised this session's cost cap to about \$2\.00\./.test(one))).toBe(true)
-    expect(started(w, /raised this session's cost cap/)).toEqual([])
+    expect(await started(w, /raised this session's cost cap/)).toEqual([])
   })
 
   test('4: a finished spec is offered for approval once per spec text, and Approve hands the build over', async ($, on) => {
-    const w = world(on)
+    const w = timed(on)
     await start($)
     specFiles(w)
     await devloop($, 'spec login')
@@ -223,7 +243,7 @@ describe('elicitation', () => {
   })
 
   test('5: a spec the builder proposes is opened on the person\'s yes', async ($, on) => {
-    const w = world(on)
+    const w = timed(on)
     await start($)
     await prompt($, 'add single sign-on')
     const said = String((await $.tool.call({ tool: 'mcp__devloop__devloop_mode', mode: 'spec', reason: 'sso: it touches login, sessions and the user table' })).result)
@@ -234,11 +254,11 @@ describe('elicitation', () => {
     expect(asked(w, question)).toHaveLength(1)
     expect(optionsOf(w, question)).toEqual(['Open the spec', 'Not now'])
     expect(loopIn(w)).toMatchObject({ phase: 'spec', spec: 'sso' })
-    expect(started(w, /^The person started the spec "sso"\. Follow the devloop:spec skill/)).toHaveLength(1)
+    expect(await started(w, /^The person started the spec "sso"\. Follow the devloop:spec skill/)).toHaveLength(1)
   })
 
   test('6: findings that wait on a person are offered, and accepting them tells the builder', async ($, on) => {
-    const w = world(on)
+    const w = timed(on)
     await start($)
     w.answer = 'Accept as they are'
     await decisionWaiting($, w)
@@ -247,11 +267,11 @@ describe('elicitation', () => {
     expect(optionsOf(w, question)).toEqual(['Not now', 'Accept as they are'])
     expect(findingsOf(w)[0]?.status).toBe('resolved')
     expect(await status($)).not.toMatch(/awaits a person's decision/)
-    expect(started(w, /^The person settled F1 as decided: "accepted as it is"\. They no longer block the change\./)).toHaveLength(1)
+    expect(await started(w, /^The person settled F1 as decided: "accepted as it is"\. They no longer block the change\./)).toHaveLength(1)
   })
 
   test('7: a trial rule is offered for promotion and waiting proposals to be handed to the builder', async ($, on) => {
-    const w = world(on)
+    const w = timed(on)
     w.store['learning:/repo'] = learned([TRIAL], [PROPOSAL])
     await start($)
     expect(await devloop($, 'rules')).toMatch(/Trial rules \(1;[\s\S]*Waiting proposals \(1;/)
@@ -287,7 +307,7 @@ describe('elicitation', () => {
   })
 
   test('9: at the cost cap the person is offered twice the cap, and the builder is told to carry on', async ($, on) => {
-    const w = world(on)
+    const w = timed(on)
     await start($)
     await capReached($, w)
     await prompt($, 'go on')
@@ -298,11 +318,11 @@ describe('elicitation', () => {
     expect(asked(w, question)).toHaveLength(1)
     expect(optionsOf(w, question)).toEqual(['Not now', 'Raise the cap'])
     expect(loopIn(w)).toMatchObject({ budgetUsd: 2, isOverBudget: false })
-    expect(started(w, /^The person raised this session's cost cap to about \$2\.00\. Carry on with what the cap stopped/)).toHaveLength(1)
+    expect(await started(w, /^The person raised this session's cost cap to about \$2\.00\. Carry on with what the cap stopped/)).toHaveLength(1)
   })
 
   test('10 limit: at the loop limit the person is offered more rounds, and the builder is told', async ($, on) => {
-    const w = world(on, { ...CONFIG, maxFixRounds: 10, loop: { failedRounds: 2 } })
+    const w = timed(on, { ...CONFIG, maxFixRounds: 10, loop: { failedRounds: 2 } })
     w.exits['npm test'] = 1
     await start($)
     await prompt($, 'fix the login')
@@ -321,11 +341,11 @@ describe('elicitation', () => {
     const question = /^The loop limit is reached: 2 failed rounds on feature without a person\. Allow 2 more\?$/
     expect(asked(w, question)).toHaveLength(1)
     expect(optionsOf(w, question)).toEqual(['Not now', 'Allow 2 more'])
-    expect(started(w, /^The person allowed 2 more failed rounds on this branch/)).toHaveLength(1)
+    expect(await started(w, /^The person allowed 2 more failed rounds on this branch/)).toHaveLength(1)
   })
 
   test('10 review: with autoReview off a verified change is offered a review round', async ($, on) => {
-    const w = world(on, { ...CONFIG, autoReview: false })
+    const w = timed(on, { ...CONFIG, autoReview: false })
     await start($)
     await prompt($, 'add a reset link')
     const question = /^This change is verified but not reviewed on this tree, and "autoReview" is off\. Start a review round\?$/
@@ -346,7 +366,7 @@ describe('elicitation', () => {
   })
 
   test('11: when the watched pull request is merged the person is offered to close the change', async ($, on) => {
-    const w = world(on)
+    const w = timed(on)
     await start($)
     await prompt($, 'add a reset link')
     await firstEdit($, w)
@@ -367,7 +387,7 @@ describe('elicitation', () => {
   })
 
   test('12: after the model changed the person is offered the evals, once per change of model', async ($, on) => {
-    const w = world(on)
+    const w = timed(on)
     w.store['model:/repo'] = 'model-old'
     w.files['/repo/evals/tasks/t1.json'] = '{}'
     await start($)
@@ -389,7 +409,7 @@ describe('elicitation', () => {
   })
 
   test('13: approved tests the build changed are accepted by a person, in a dialog or by command, until they change again', async ($, on) => {
-    const w = world(on)
+    const w = timed(on)
     w.testHashes = { 'src/a.test.ts': 'h1', 'src/b.test.ts': 'h2' }
     await start($)
     await approved($, w)
@@ -420,7 +440,7 @@ describe('elicitation', () => {
   })
 
   test('14: an offer is asked once per event, a new event is asked again, and offers due together are asked in order', async ($, on) => {
-    const w = world(on)
+    const w = timed(on)
     await start($)
     await prompt($, 'go on')
     await capReached($, w)
@@ -449,7 +469,7 @@ describe('elicitation', () => {
   })
 
   test('15: no offer at a stop the gate blocks or at a subagent\'s turn end; the next free stop asks', async ($, on) => {
-    const w = world(on)
+    const w = timed(on)
     await start($)
     await capReached($, w)
     await prompt($, 'go on')
@@ -472,7 +492,7 @@ describe('elicitation', () => {
 
   test('15 off: with elicitation.offers off nothing is offered and each message still names its command', async ($, on) => {
     expect(parseConfig('{"elicitation":{"offers":"off"}}').cfg.elicitation).toEqual({ start: 'on', offers: 'off' })
-    const w = world(on, { ...CONFIG, elicitation: { start: 'on', offers: 'off' } })
+    const w = timed(on, { ...CONFIG, elicitation: { start: 'on', offers: 'off' } })
     await start($)
     expect(await status($)).not.toMatch(/devloop\.json: elicitation/)
     await capReached($, w)
@@ -488,6 +508,6 @@ describe('elicitation', () => {
     // The other half is still on: a person's command starts its turn.
     w.answer = 'Allow once'
     expect(await devloop($, 'allow src/a/**')).toMatch(/until the next turn ends/)
-    expect(started(w, /^The person exempted "src\/a\/\*\*"/)).toHaveLength(1)
+    expect(await started(w, /^The person exempted "src\/a\/\*\*"/)).toHaveLength(1)
   })
 })
