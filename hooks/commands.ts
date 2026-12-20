@@ -1360,7 +1360,8 @@ export async function command($: Engine, e: CommandRunInput, turnId: string | nu
       if (arg === '') {
         return { text: 'Say what went wrong: /devloop lesson <text>.' }
       }
-      await record($, at.root, 'lesson', arg.toLowerCase().slice(0, 60), arg)
+      // Remembered as a person's only when a person typed it: an agent's lesson with the same words is another item (specs/memory).
+      await record($, at.root, 'lesson', arg.toLowerCase().slice(0, 60), arg, isFromPerson(e) ? true : undefined)
 
       return { text: 'Recorded. /devloop learn groups lessons that repeat.' }
     }

@@ -6404,7 +6404,8 @@ var RESIDUAL_RISKS = [
   { id: "A29", line: "A trial rule's hits count matches, not mistakes (4.17)" },
   { id: "A30", line: "The proposer is a model reading failure samples (4.17)" },
   { id: "A31", line: "A spec can describe confidential work in words the credential scan does not catch (4.18)" },
-  { id: "A32", line: "The library does not judge fit, nor merge a folder two people wrote at once (4.18)" }
+  { id: "A32", line: "The library does not judge fit, nor merge a folder two people wrote at once (4.18)" },
+  { id: "A33", line: "Two sessions on one repository can lose a record to each other (specs/memory)" }
 ];
 
 // hooks/sandbox.ts

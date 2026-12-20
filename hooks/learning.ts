@@ -20,12 +20,13 @@ import { learnedNow, maybePropose } from './learner'
 import { noteLibraryDefect } from './librarycmd'
 import { costReport, EMPTY_COSTS, LEARN_LADDER, learnGroups, papercutGroups, pruneReport } from './ledger'
 import type { AblationEvidence, Costs, Hits, Papercut, PapercutClose, PruneRule, Tombstone } from './ledger'
+import { memoryEntries } from './memory'
 import { firstLine } from './records'
 import { dropRegression, keepRegressions, regressionsOf, syncRegressions } from './regress'
 import { attestationOf, changeRecord, changeReport, computeMetrics, metricsLines } from './report'
 import type { ChangeRecord, Defect, GroundingSession } from './report'
 import { isAlwaysHeld, matchesAny, RULES } from './rules'
-import { cacheOf, carryFactsOf, filesUnder, ledger, loopOf, metrics, readFeatures, save } from './state'
+import { cacheOf, carryFactsOf, filesUnder, loopOf, memoryNow, metrics, readFeatures, save } from './state'
 import type { Engine, Place } from './state'
 
 type Answer = CommandRunResult
@@ -78,7 +79,8 @@ export async function papercutsCommand($: Engine, at: Place, words: readonly str
  */
 export async function learnCommand($: Engine, at: Place, cfg: Config, e: CommandRunInput): Promise<Answer> {
   const tombstones = await listOf<Tombstone>($, `tombstones:${at.root}`)
-  const groups = learnGroups(await ledger($, at.root), tombstones)
+  // The repeats are counted from the memory, which keeps them past the ledger's 300 entries (specs/memory).
+  const groups = learnGroups(memoryEntries(await memoryNow($, at.root)), tombstones)
   const suggestions = (await listOf<Suggestion>($, `evalsuggest:${at.root}`)).filter(one => one.status === 'open')
   const isPerson = isFromPerson(e)
   const learned = await learnedNow($, at.root)

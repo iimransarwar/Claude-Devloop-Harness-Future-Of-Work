@@ -352,3 +352,12 @@ fails when this file names an id that constant lacks.
   supersedes an earlier one, a conflict resolved by keeping both sides loses
   at most a duplicate line; one resolved by keeping one side can drop the
   other's line until that entry is saved again.
+- **A33. Two sessions on one repository can lose a record to each other**
+  (specs/memory). The ledger and the memory (`ledger:<root>`,
+  `memory:<root>`) are each read, changed and written whole. Within one
+  session every write for a repository waits for the one before it, so
+  commands in flight together each keep their entry; the engine's store has
+  no lock across processes, so two sessions on the same repository writing
+  at the same moment can still each overwrite the other's latest entry, as
+  any store key can. What is lost is one occurrence of a failure or a
+  lesson: a repeat counted one short, never a rule or a verdict.

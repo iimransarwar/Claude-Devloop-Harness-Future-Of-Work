@@ -27,6 +27,8 @@ export { NO_SNAPSHOT, SWEEP_CAP, SWEEP_SKIPS, checkArgv, pathspecsOf, readSnapsh
 export type { Snapshot } from './scripts'
 import { addQuestion, EMPTY_ATTRIBUTION } from './context'
 import type { Attribution } from './context'
+import { EMPTY_MEMORY, isRemembered, memoryOf, remember, seedMemory } from './memory'
+import type { Memory } from './memory'
 import { evidenceOf } from './evidence'
 import { carryKey, coverageOf, featureCounts, tierFor } from './gate'
 import type { CarryFact, Coverage, GateFacts } from './gate'
@@ -476,34 +478,98 @@ export async function markError($: Engine, why: string): Promise<void> {
 /** One ledger entry; a lesson the harness wrote itself (DESIGN 4.17) is marked `auto` and counts `count` occurrences. */
 export type Failure = { at: number; kind: string; key: string; detail: string; count?: number; auto?: true }
 
-/** Records one failure for /devloop learn: a refused edit, a failed check, a finding. */
-export async function record($: Engine, root: string, kind: string, key: string, detail: string): Promise<void> {
-  const list = ((await $.store.get(`ledger:${root}`)) as Failure[] | undefined) ?? []
-  const at = await $.clock.now()
-  await $.store.set(`ledger:${root}`, [...list, { at, kind, key, detail: detail.slice(0, 300) }].slice(-300))
-  await bump($, root, kind)
+/** The tail of each repository's writes to the ledger and the memory in this session, by root. */
+const writing = new Map<string, Promise<unknown>>()
+
+/**
+ * Runs one write of a repository's ledger and memory after the one before it
+ * has finished (specs/memory): two records in flight would otherwise both
+ * read the old list, and the second write would drop the first's entry. A
+ * write that fails does not stop the ones after it.
+ */
+function inTurn<T>(root: string, work: () => Promise<T>): Promise<T> {
+  const done = (writing.get(root) ?? Promise.resolve()).then(work)
+  const settled = done.catch(() => undefined)
+  writing.set(root, settled)
+  void settled.then(() => {
+    if (writing.get(root) === settled) {
+      writing.delete(root)
+    }
+  })
+
+  return done
+}
+
+/**
+ * Folds one occurrence into `memory:<root>`: where none is stored, into the
+ * memory made from the ledger as it was before this entry (`before`), and
+ * that is stored even for a kind not remembered. A store that fails is
+ * swallowed, as store failures are: the ledger was written.
+ */
+async function keepMemory($: Engine, root: string, before: readonly Failure[], one: { at: number; kind: string; key: string; detail: string; person?: true }): Promise<void> {
+  try {
+    const stored = await $.store.get(`memory:${root}`)
+    const isStored = stored !== undefined && stored !== null
+    if (isStored && !isRemembered(one.kind, one.key)) {
+      return
+    }
+    const memory = isStored ? memoryOf(stored) ?? EMPTY_MEMORY : seedMemory(before)
+    await $.store.set(`memory:${root}`, remember(memory, one))
+  } catch {
+    // Nothing is remembered this time.
+  }
+}
+
+/**
+ * Records one failure for /devloop learn: a refused edit, a failed check, a
+ * finding. A kind learn groups is remembered too (`memory:<root>`), as a
+ * person's when `person` is set (a person's `/devloop lesson`).
+ */
+export async function record($: Engine, root: string, kind: string, key: string, detail: string, person?: true): Promise<void> {
+  await inTurn(root, async () => {
+    const list = ((await $.store.get(`ledger:${root}`)) as Failure[] | undefined) ?? []
+    const at = await $.clock.now()
+    await $.store.set(`ledger:${root}`, [...list, { at, kind, key, detail: detail.slice(0, 300) }].slice(-300))
+    await keepMemory($, root, list, { at, kind, key, detail, ...(person === true ? { person } : {}) })
+    await bump($, root, kind)
+  })
 }
 
 /**
  * Records a lesson the harness wrote from what it holds (DESIGN 4.17,
  * decision 1): one entry per key, marked `auto`; the same event again raises
  * its count (and moves it to the end, so it outlives the ledger's cap)
- * instead of adding an entry. Resolves to its count after.
+ * instead of adding an entry. In the memory each call is one occurrence,
+ * never a person's. Resolves to its count after.
  */
 export async function recordLesson($: Engine, root: string, key: string, detail: string): Promise<number> {
-  const list = ((await $.store.get(`ledger:${root}`)) as Failure[] | undefined) ?? []
-  const at = await $.clock.now()
-  const known = list.find(one => one.kind === 'lesson' && one.key === key && one.auto === true)
-  const count = (known?.count ?? 0) + 1
-  const entry: Failure = { at, kind: 'lesson', key, detail: detail.slice(0, 300), count, auto: true }
-  await $.store.set(`ledger:${root}`, [...list.filter(one => one !== known), entry].slice(-300))
-  await bump($, root, 'lesson')
+  return inTurn(root, async () => {
+    const list = ((await $.store.get(`ledger:${root}`)) as Failure[] | undefined) ?? []
+    const at = await $.clock.now()
+    const known = list.find(one => one.kind === 'lesson' && one.key === key && one.auto === true)
+    const count = (known?.count ?? 0) + 1
+    const entry: Failure = { at, kind: 'lesson', key, detail: detail.slice(0, 300), count, auto: true }
+    await $.store.set(`ledger:${root}`, [...list.filter(one => one !== known), entry].slice(-300))
+    await keepMemory($, root, list, { at, kind: 'lesson', key, detail })
+    await bump($, root, 'lesson')
 
-  return count
+    return count
+  })
 }
 
 export async function ledger($: Engine, root: string): Promise<Failure[]> {
   return ((await $.store.get(`ledger:${root}`)) as Failure[] | undefined) ?? []
+}
+
+/**
+ * What the repository has seen (`memory:<root>`), read from the store each
+ * time: as stored, or, where none is stored yet, made from the ledger
+ * (nothing is stored by a read). Another shape reads as empty.
+ */
+export async function memoryNow($: Engine, root: string): Promise<Memory> {
+  const stored = await $.store.get(`memory:${root}`)
+
+  return stored === undefined || stored === null ? seedMemory(await ledger($, root)) : memoryOf(stored) ?? EMPTY_MEMORY
 }
 
 export async function bump($: Engine, root: string, name: string, by = 1): Promise<void> {
