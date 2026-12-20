@@ -168,6 +168,11 @@ export function memoryEntries(memory: Memory): Entry[] {
   return all.sort((a, b) => a.at - b.at)
 }
 
+/** The group keys (`lesson:<key>`) of the lessons a person typed: each waits for the proposer from one occurrence (specs/learning-loop). */
+export function personLessonKeys(memory: Memory): ReadonlySet<string> {
+  return new Set(memory.items.filter(one => one.kind === 'lesson' && one.person === true).map(one => `lesson:${one.key}`))
+}
+
 /** The key of a handoff's dead end: its text lower-cased, runs of white space made one space, digested. */
 export const deadEndKey = (text: string): string => digest(text.toLowerCase().replace(/\s+/g, ' ')).slice(0, 12)
 

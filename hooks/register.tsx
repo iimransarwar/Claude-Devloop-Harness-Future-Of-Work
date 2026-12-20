@@ -10,7 +10,7 @@
 import type { CommandRunInput, CommandRunResult, Register, RenderChildren, SessionUsage, ToolCallResult, TurnUsage } from 'claude-code'
 
 import type { Loop, PaneTab } from '../types'
-import { cacheReport, hitRate, meterTurn } from './cache'
+import { CAUSE_ADVICE, cacheReport, dueAdvice, hitRate, lifetimeOf, meterTurn } from './cache'
 import { askOf, isOpenAt, keptAsks } from './asks'
 import type { Miss } from './cache'
 import { briefFacts, command, keepGate, NOT_GIT_STATUS, statusReport, writeHandoff } from './commands'
@@ -53,7 +53,7 @@ import { digest, infraAdvice } from './output'
 import { formatFinding, summaryNow } from './findings'
 import { closeShippedReview, finishReview, isReviewedHere, isReviewerAgent, maybeReview, reviewerChecks, startReview } from './review'
 import { appliesTo, EMPTY_LEARNED, isLearnerAgent, judgeLearned, learnedReason, learnedRules, repeatLesson } from './autolearn'
-import { finishProposer, learnedNow, maybePropose, noteLearnedHits, sweepLearning } from './learner'
+import { finishProposer, isProposerOverdue, learnedNow, maybePropose, noteLearnedHits, sweepLearning } from './learner'
 import { librarySpellings, searchCommand } from './librarycmd'
 import { ACTIONS, commandName, failureText, registerActions } from './actions'
 import { applyChanges, effectLine, readSettings } from './settings'
@@ -944,11 +944,19 @@ async function meter($: Engine, e: { usage?: TurnUsage; durationMs: number }): P
   await foldOnce($, at.root, sessionId).catch(() => undefined)
   const prefix = digest(`${live.thread.isSectionOn === true ? RULES : ''}\n${TOOLS_HASH}`)
   let miss: Miss | null = null
+  let told: string | null = null
   await saveCache($, at.root, before => {
     const step = meterTurn(before, { usage, at: now, durationMs: e.durationMs, sessionId, prefix, missTokens: cfg.cache.missTokens, ttlMinutes: cfg.cache.ttlMinutes })
     miss = step.miss
+    // A cause that reached ADVISE_AT misses is told once per repository and never again, one per metered turn (specs/learning-loop).
+    const due = dueAdvice(step.state)
+    const one = due === null ? undefined : step.state.causes?.[due]
+    if (due === null || one === undefined) {
+      return step.state
+    }
+    told = `devloop: ${one.count} prompt-cache misses from ${due} in this repository (${one.tokens} tokens re-written). ${CAUSE_ADVICE[due]} /devloop metrics has the numbers.`
 
-    return step.state
+    return { ...step.state, causes: { ...step.state.causes, [due]: { ...one, isTold: true } } }
   })
   const found = miss as Miss | null
   if (found !== null) {
@@ -956,6 +964,10 @@ async function meter($: Engine, e: { usage?: TurnUsage; durationMs: number }): P
     if (found.cause === 'devloop-change') {
       $.ui.toast('devloop: a prompt-cache miss traced to devloop\'s own system-prompt section or tool list changing mid-thread. That is a bug in devloop; it is in the ledger.', { timeoutMs: 15_000 })
     }
+  }
+  const advice = told as string | null
+  if (advice !== null) {
+    $.ui.toast(advice, { timeoutMs: 15_000 })
   }
   await $.store.set(`attribution:${at.root}`, live.attribution).catch(() => undefined)
 }
@@ -1005,9 +1017,15 @@ async function afterTurn($: Engine, isPerson: boolean): Promise<void> {
     return
   }
   await sweepLearning($, at, cfg).catch(() => undefined)
-  // The proposer runs at a turn's end only when the policy asks for it (learning.at "turn"); by default it waits for the change to close.
-  if (cfg.learning.auto !== 'off' && cfg.learning.at === 'turn') {
+  if (cfg.learning.auto === 'off') {
+    return
+  }
+  // The proposer runs at a turn's end when the policy asks for it (learning.at "turn"); by default it waits for the change to close,
+  // unless a repeat has waited a week: then a person's turn end starts it (specs/learning-loop; no other turn may start a run).
+  if (cfg.learning.at === 'turn') {
     await maybePropose($, at, cfg, 'turn', isPerson)
+  } else if (isPerson && await isProposerOverdue($, at, cfg)) {
+    await maybePropose($, at, cfg, 'overdue', isPerson)
   }
 }
 
@@ -1329,10 +1347,12 @@ export const register: Register = on => {
     const cache = await cacheOf($, at.root)
     // A prompt after the cache lapsed, on a large context: the person hears what it costs, once per gap. Nothing goes to the model.
     const lastAt = cache.last?.at ?? null
+    // The policy's lifetime, raised by one the meter learned (specs/learning-loop): with nothing learned, as before.
+    const lifetime = lifetimeOf(cache, cfg.cache.ttlMinutes)
     // While cache-guard is installed it speaks about a cold cache (it prices the re-read), so devloop does not (DESIGN 4.14).
-    if (lastAt !== null && live.thread.idleToldFor !== lastAt && isIdleGap(lastAt, now, usage?.context.tokens, cfg) && (await guardNow($).catch(() => null))?.state !== 'installed') {
+    if (lastAt !== null && live.thread.idleToldFor !== lastAt && isIdleGap(lastAt, now, usage?.context.tokens, { ...cfg, cache: { ...cfg.cache, ttlMinutes: lifetime } }) && (await guardNow($).catch(() => null))?.state !== 'installed') {
       live.thread.idleToldFor = lastAt
-      $.ui.toast(`devloop: the last response was ${Math.round((now - lastAt) / 60_000)} minutes ago, past the prompt cache's ${cfg.cache.ttlMinutes}-minute lifetime, so this prompt re-writes roughly ${usage?.context.tokens ?? 0} tokens of cache (an estimate). /devloop handoff and a fresh session would be cheaper.`, { timeoutMs: 15_000 })
+      $.ui.toast(`devloop: the last response was ${Math.round((now - lastAt) / 60_000)} minutes ago, past the prompt cache's ${lifetime}-minute lifetime, so this prompt re-writes roughly ${usage?.context.tokens ?? 0} tokens of cache (an estimate). /devloop handoff and a fresh session would be cheaper.`, { timeoutMs: 15_000 })
     }
     // A cache-guard handoff for this folder is cache-guard's to load (/handoff-load): devloop never reads it into the
     // briefing, and tells the person once per session that it is there (DESIGN 4.14).
@@ -2093,7 +2113,7 @@ export const register: Register = on => {
     const policy = (await policyInForce($, at, snap)) ?? inForce
     const questions = openQuestions(await questionsOf($, at.root))
     // The meters only on request: they are never put into context by default.
-    const detail = e.detail === true ? ['', ...cacheReport(await cacheOf($, at.root)), ...attributionReport(live.attribution), ...attributionAllReport(await attributionAllNow($, at.root))] : []
+    const detail = e.detail === true ? ['', ...cacheReport(await cacheOf($, at.root), policy.cfg.cache.ttlMinutes), ...attributionReport(live.attribution), ...attributionAllReport(await attributionAllNow($, at.root))] : []
 
     // The other sessions' claims, only when another session holds one (D2): a single session sees nothing of them.
     const { claims, session, now } = await buildClaims($, at, loop)

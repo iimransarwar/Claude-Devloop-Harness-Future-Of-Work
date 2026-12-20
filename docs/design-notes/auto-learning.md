@@ -53,7 +53,27 @@ A *proposer* run is started by the harness, never by the builder, when:
 - a repeat group reaches `learning.repeats` occurrences (default 3) and has
   no proposal, trial rule or tombstone yet. The run is started at the end of
   the turn in which that happens, not in the middle of it;
-- a change closes (`/devloop done`) while such a group exists.
+- a change closes (`/devloop done`) while such a group exists;
+- a group has waited `OVERDUE_DAYS` (7) since it reached its count, whatever
+  `learning.at` says: the end of the next turn a person started runs it
+  (trigger `overdue`, which behaves as `turn`), so a change merged and never
+  closed is still learned from.
+
+A group is sent once per reason to send it, and the loop does not stop at
+one silence (specs/learning-loop):
+
+- **An interrupted run** gives its groups back: they wait for the next
+  trigger, and the Activity note reads `the proposer run was interrupted:
+  nothing was proposed; its repeats wait for the next run`. A run that never
+  answers within `PROPOSER_LIFETIME_MS` is treated the same at the next
+  trigger.
+- **A run that proposed nothing** for a group sends it again once it has
+  occurred, after it was sent, at least its bar and at least as often as up
+  to then; the bar doubles with each silence, so a hopeless group costs
+  fewer and fewer runs.
+- **A person's lesson** (`/devloop lesson`, typed by a person) has a bar of
+  one, everywhere: it is sent at the next trigger. An agent's lesson still
+  needs `learning.repeats`.
 
 The proposer is a separate agent with a fresh context and read-only access,
 started the way the reviewer is. It is given the repeat groups (key, count,
@@ -68,6 +88,14 @@ P<n> | <group key> | instruction|path-rule|test|skill | <file> | <the exact text
 The harness reads the lines; one that does not fit is dropped and counted.
 Nothing the proposer writes reaches the builder's context: its text is shown
 to the person only.
+
+Each run after the first is also told what became of the earlier proposals
+in the repository (the newest 20, kept as `outcomes` in the learning state,
+at most 200): id, group, kind, what was proposed, and `on trial`, `waiting
+for a person`, `promoted`, `handed to the builder`, `dropped: <reason>` or
+`expired with no hit`. A person's drop reason is the only text of theirs in
+the brief: one line, at most 200 characters, scanned for credentials first
+(with one, it reads `dropped`), and introduced as data, never instructions.
 
 Cost is bounded: one run handles every pending group; at most
 `learning.maxRuns` runs per session (default 3); no run while the session's
@@ -91,7 +119,11 @@ reason:
 - it is not too broad: across the tracked files its globs match it matches
   at most 200 existing lines;
 - fewer than `learning.maxTrial` trial rules exist (default 20);
-- no tombstone names the group or the rule.
+- no tombstone names the group or the rule. A tombstone the harness wrote
+  for an expired trial (`trial rule <id> had no hit in <n> days`) stops
+  barring once the failure has come back after it (`barring`); a person's
+  drop (`<id> dropped: <reason>`) bars for good, so such a rule waits with
+  the reason `a tombstone names its group or rule`.
 
 A trial rule is a content rule with the action `note`, kept in the harness's
 own state for the repository, never in the working tree. It is checked where
@@ -128,6 +160,16 @@ Commands, all a person's:
 A promoted rule from state behaves as a `refuse` content rule does (same
 refusal text shape, same lift class, same hit counting). It only ever adds a
 refusal.
+
+When a rule is promoted, or a proposal handed to the builder (the proposals
+offer), its eval-task line becomes an open suggestion (source `learned`,
+once per proposal id) that `/devloop eval adopt` lists and scaffolds on a
+person's yes. Its failure's count and first time are kept then, and
+`/devloop rules` and `/devloop metrics` show, under `Did learning work`, how
+often it occurred before and after, a day: `too early to say` under 7 days
+after, `fewer` at most half, `more` at least one and a half times, else
+`about the same`. A count is not proof: a failure can stop for another
+reason.
 
 ### 5. Policy
 ```json

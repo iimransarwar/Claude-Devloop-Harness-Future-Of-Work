@@ -1,0 +1,58 @@
+[
+  {
+    "id": "overdue-run",
+    "description": "With learning.at \"close\", the proposer starts at a person's turn end once a pending repeat has waited 7 days, not a millisecond before, and the group is sent once",
+    "check": "claude plugin test . 2>&1 | grep -qF '(pass) learning loop > 1: '",
+    "criteria": [1],
+    "dependsOn": []
+  },
+  {
+    "id": "asked-again",
+    "description": "An interrupted proposer run leaves its groups pending; a group answered with no proposal is sent again once it has occurred as often again, and not sooner",
+    "check": "claude plugin test . 2>&1 | grep -qF '(pass) learning loop > 2: '",
+    "criteria": [2],
+    "dependsOn": []
+  },
+  {
+    "id": "person-lesson",
+    "description": "A lesson a person typed once is a pending group and reaches the proposer; a lesson not from a person still needs learning.repeats",
+    "check": "claude plugin test . 2>&1 | grep -qF '(pass) learning loop > 3: '",
+    "criteria": [3],
+    "dependsOn": []
+  },
+  {
+    "id": "expired-tombstone",
+    "description": "A rule for a group whose tombstone came from an expired trial, and which failed again, goes on trial; one for a group a person dropped still waits",
+    "check": "claude plugin test . 2>&1 | grep -qF '(pass) learning loop > 4: '",
+    "criteria": [4],
+    "dependsOn": []
+  },
+  {
+    "id": "outcomes-told",
+    "description": "A proposer run's brief lists what became of earlier proposals, and a promoted or handed proposal's eval-task line becomes an open eval suggestion",
+    "check": "claude plugin test . 2>&1 | grep -qF '(pass) learning loop > 5: '",
+    "criteria": [5],
+    "dependsOn": []
+  },
+  {
+    "id": "measured",
+    "description": "/devloop rules and /devloop metrics show each applied fix's failure before and after, with a verdict",
+    "check": "claude plugin test . 2>&1 | grep -qF '(pass) learning loop > 6: '",
+    "criteria": [6],
+    "dependsOn": ["outcomes-told"]
+  },
+  {
+    "id": "miss-causes",
+    "description": "Cache misses are counted per inferred cause across sessions, listed with advice in /devloop metrics, and the person is told once at the third",
+    "check": "claude plugin test . 2>&1 | grep -qF '(pass) learning loop > 7: '",
+    "criteria": [7],
+    "dependsOn": []
+  },
+  {
+    "id": "learned-lifetime",
+    "description": "A turn served from the cache after a pause past cache.ttlMinutes teaches a 60-minute lifetime used by the idle warning and the idle-gap cause; an unexplained re-write inside it forgets it",
+    "check": "claude plugin test . 2>&1 | grep -qF '(pass) learning loop > 8: '",
+    "criteria": [8],
+    "dependsOn": ["miss-causes"]
+  }
+]

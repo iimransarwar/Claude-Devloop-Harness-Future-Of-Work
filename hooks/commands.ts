@@ -21,7 +21,8 @@ import { actorOf, audit, confirm, inputsOf, isFromPerson, keepRecord } from './j
 import { modeCommand, modesPicker, workOf } from './work'
 import { costStep, EMPTY_COSTS } from './ledger'
 import type { Costs } from './ledger'
-import { attributionAllReport, handoffLines } from './memory'
+import { attributionAllReport, handoffLines, memoryEntries } from './memory'
+import { measureLines, outcomesOf } from './autolearn'
 import { scanCredentials } from './scan'
 import {
   afterClose, auditCommand, closeChange, defectCommand, evalCommand, learnCommand, metricsCommand, papercutsCommand, pruneCommand, regressionsCommand, reportCommand,
@@ -38,7 +39,7 @@ import { historyOf, taskFiles } from './evals'
 import { assumptionsOf, designNotes, parseFeatures, readyFeatures, specProblems, unmappedCriteria } from './spec'
 import {
   acceptableNow, acceptTests, attributionAllNow, attributionOf, brief, bump, cacheOf, clearKept, credentialNames, factsOf, fingerprintOf, git, judgeFeatureCheck, ledger, locate, tasksFactsOf, tasksProbe,
-  heldPolicy, metrics, note, offersNow, policyInForce, questionsOf, record, refresh, run, save, saveCache, saveOffers, saveQuestions, snapshot, specDir,
+  heldPolicy, memoryNow, metrics, note, offersNow, policyInForce, questionsOf, record, refresh, run, save, saveCache, saveOffers, saveQuestions, snapshot, specDir,
   stateDirOf, stateRootOf, realRootOf, sweepCapped, sweepSpecsOf, verifyNow, withSnapshot, FRESH, SWEEP_CAP, loopOf,
 } from './state'
 import type { InForce, RefusedCheck } from './state'
@@ -48,7 +49,7 @@ import { RESIDUAL_RISKS } from './residual'
 import { modePhase, since } from './statusbar'
 import { isAtLimit, limitDoctor, limitOn, unscopedFull } from './limits'
 import { continueCommand } from './rounds'
-import { learningDoctor, maybePropose, rulesCommand } from './learner'
+import { learnedNow, learningDoctor, maybePropose, rulesCommand } from './learner'
 import { libraryCommand, libraryDoctor, saveLesson, saveSpec } from './librarycmd'
 import { setup } from './setup'
 import { FEATURES, spec as specFile } from './templates'
@@ -1234,7 +1235,7 @@ async function toolDefinitions($: Engine): Promise<LintItem> {
 }
 
 /** The meters /devloop metrics adds beside the loop's numbers: the session's cost, the prompt cache, the context cost. */
-async function meterLines($: Engine, at: Place): Promise<string[]> {
+async function meterLines($: Engine, at: Place, cfg: Config): Promise<string[]> {
   const counts = await metrics($, at.root)
   const n = (name: string): number => counts[name] ?? 0
   const usage = await $.session.usage().catch(() => null)
@@ -1248,7 +1249,9 @@ async function meterLines($: Engine, at: Place): Promise<string[]> {
     `  exemptions granted: ${n('exemptions')}; reverts: ${n('reverts')}; lessons: ${n('lesson')}; blocked reports: ${n('blocked')}; papercuts: ${n('papercut')}`,
     usage?.cost !== undefined ? `  this session so far: about $${usage.cost.usd.toFixed(2)} (a client-side estimate, not a bill)` : '',
     `  cache misses recorded: ${n('cache-miss')}${n('cache-devloop-change') > 0 ? `; caused by devloop's own prefix changing (a bug): ${n('cache-devloop-change')}` : ''}`,
-    ...cacheReport(await cacheOf($, at.root)),
+    ...cacheReport(await cacheOf($, at.root), cfg.cache.ttlMinutes),
+    // Ids, kinds, dates and counts only: nothing the proposer or a person wrote (specs/learning-loop).
+    ...measureLines(outcomesOf(await learnedNow($, at.root)), memoryEntries(await memoryNow($, at.root)), await $.clock.now()),
     ...attributionReport(await attributionOf($, at.root)),
     ...attributionAllReport(await attributionAllNow($, at.root)),
   ]
@@ -1432,7 +1435,7 @@ export async function command($: Engine, e: CommandRunInput, turnId: string | nu
     case 'prune':
       return pruneCommand($, at, cfg, rest, e)
     case 'metrics':
-      return metricsCommand($, at, rest.includes('--json'), () => meterLines($, at))
+      return metricsCommand($, at, rest.includes('--json'), () => meterLines($, at, cfg))
     case 'handoff':
       return handoffCommand($, at, policy, rest, e)
     case 'questions':
