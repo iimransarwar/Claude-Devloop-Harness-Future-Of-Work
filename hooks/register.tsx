@@ -53,7 +53,7 @@ import { digest, infraAdvice } from './output'
 import { formatFinding, summaryNow } from './findings'
 import { closeShippedReview, finishReview, isReviewedHere, isReviewerAgent, maybeReview, reviewerChecks, startReview } from './review'
 import { appliesTo, EMPTY_LEARNED, isLearnerAgent, judgeLearned, learnedReason, learnedRules, repeatLesson } from './autolearn'
-import { finishProposer, learnedNow, maybePropose, noteLearnedHits, sweepLearning } from './learner'
+import { finishProposer, isProposerOverdue, learnedNow, maybePropose, noteLearnedHits, sweepLearning } from './learner'
 import { librarySpellings, searchCommand } from './librarycmd'
 import { ACTIONS, commandName, failureText, registerActions } from './actions'
 import { applyChanges, effectLine, readSettings } from './settings'
@@ -1005,9 +1005,15 @@ async function afterTurn($: Engine, isPerson: boolean): Promise<void> {
     return
   }
   await sweepLearning($, at, cfg).catch(() => undefined)
-  // The proposer runs at a turn's end only when the policy asks for it (learning.at "turn"); by default it waits for the change to close.
-  if (cfg.learning.auto !== 'off' && cfg.learning.at === 'turn') {
+  if (cfg.learning.auto === 'off') {
+    return
+  }
+  // The proposer runs at a turn's end when the policy asks for it (learning.at "turn"); by default it waits for the change to close,
+  // unless a repeat has waited a week: then a person's turn end starts it (specs/learning-loop; no other turn may start a run).
+  if (cfg.learning.at === 'turn') {
     await maybePropose($, at, cfg, 'turn', isPerson)
+  } else if (isPerson && await isProposerOverdue($, at, cfg)) {
+    await maybePropose($, at, cfg, 'overdue', isPerson)
   }
 }
 

@@ -222,8 +222,12 @@ export async function auditReport($: Engine, root: string, n: number): Promise<s
 
 // ---------------------------------------------------------------- failures that feed the eval suite
 
-/** An eval-task candidate the harness suggests from a failure, until a person adopts it. */
-export type Suggestion = { id: string; at: number; source: 'defect' | 'review-failed' | 'closed-gate-open'; text: string; change: string | null; status: 'open' | 'adopted' }
+/**
+ * An eval-task candidate the harness suggests from a failure, until a person
+ * adopts it. A `learned` one is an applied proposal's eval-task line, and its
+ * `change` holds the proposal's id (specs/learning-loop).
+ */
+export type Suggestion = { id: string; at: number; source: 'defect' | 'review-failed' | 'closed-gate-open' | 'learned'; text: string; change: string | null; status: 'open' | 'adopted' }
 
 /** Records a failure as an eval-task suggestion (never a file, until a person adopts it: /devloop eval adopt). */
 export async function suggestEval($: Engine, root: string, source: Suggestion['source'], text: string, change: string | null): Promise<void> {
