@@ -75,14 +75,18 @@ function withDetail(details: readonly string[], line: string): string[] {
  * One item goes while there are more than `MEMORY_ITEMS`: among the items
  * not marked `person` (all of them when every one is), the lowest count;
  * among those, the oldest `last`; among those, the one remembered first.
+ * The item just folded in (`spared`) is not the one that goes while another
+ * of those can: a memory full of repeats still takes in what is new.
  */
-function evicted(items: readonly MemoryItem[]): MemoryItem[] {
+function evicted(items: readonly MemoryItem[], spared: MemoryItem): MemoryItem[] {
   let kept = [...items]
   while (kept.length > MEMORY_ITEMS) {
     const hasOthers = kept.some(one => one.person !== true)
+    const isFor = (one: MemoryItem): boolean => !(hasOthers && one.person === true)
+    const hasAnother = kept.some(one => one !== spared && isFor(one))
     let gone = -1
     kept.forEach((one, i) => {
-      if (hasOthers && one.person === true) {
+      if (!isFor(one) || (hasAnother && one === spared)) {
         return
       }
       const worst = kept[gone]
@@ -115,11 +119,11 @@ export function remember(memory: Memory, one: { at: number; kind: string; key: s
       kind: was.kind, key: was.key, count: was.count + 1, first: was.first, last: one.at, times: [...was.times, one.at].slice(-MEMORY_TIMES), details: withDetail(was.details, line), ...person,
     }
 
-    return { shape: 'memory-1', items: evicted(memory.items.map((item, i) => (i === found ? next : item))) }
+    return { shape: 'memory-1', items: evicted(memory.items.map((item, i) => (i === found ? next : item)), next) }
   }
   const made: MemoryItem = { kind: one.kind, key: one.key, count: 1, first: one.at, last: one.at, times: [one.at], details: withDetail([], line), ...person }
 
-  return { shape: 'memory-1', items: evicted([...memory.items, made]) }
+  return { shape: 'memory-1', items: evicted([...memory.items, made], made) }
 }
 
 /**
