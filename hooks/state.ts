@@ -27,7 +27,7 @@ export { NO_SNAPSHOT, SWEEP_CAP, SWEEP_SKIPS, checkArgv, pathspecsOf, readSnapsh
 export type { Snapshot } from './scripts'
 import { addQuestion, EMPTY_ATTRIBUTION } from './context'
 import type { Attribution } from './context'
-import { EMPTY_MEMORY, isRemembered, memoryOf, remember, seedMemory } from './memory'
+import { deadEndKey, EMPTY_MEMORY, isRemembered, memoryOf, remember, seedMemory } from './memory'
 import type { Memory } from './memory'
 import { evidenceOf } from './evidence'
 import { carryKey, coverageOf, featureCounts, tierFor } from './gate'
@@ -502,18 +502,18 @@ function inTurn<T>(root: string, work: () => Promise<T>): Promise<T> {
 
 /**
  * Folds one occurrence into `memory:<root>`: where none is stored, into the
- * memory made from the ledger as it was before this entry (`before`), and
- * that is stored even for a kind not remembered. A store that fails is
- * swallowed, as store failures are: the ledger was written.
+ * memory made from the ledger as it was before this entry (`before`, read
+ * only then), and that is stored even for a kind not remembered. A store
+ * that fails is swallowed, as store failures are: the ledger was written.
  */
-async function keepMemory($: Engine, root: string, before: readonly Failure[], one: { at: number; kind: string; key: string; detail: string; person?: true }): Promise<void> {
+async function keepMemory($: Engine, root: string, before: () => Promise<readonly Failure[]>, one: { at: number; kind: string; key: string; detail: string; person?: true }): Promise<void> {
   try {
     const stored = await $.store.get(`memory:${root}`)
     const isStored = stored !== undefined && stored !== null
     if (isStored && !isRemembered(one.kind, one.key)) {
       return
     }
-    const memory = isStored ? memoryOf(stored) ?? EMPTY_MEMORY : seedMemory(before)
+    const memory = isStored ? memoryOf(stored) ?? EMPTY_MEMORY : seedMemory(await before())
     await $.store.set(`memory:${root}`, remember(memory, one))
   } catch {
     // Nothing is remembered this time.
@@ -530,7 +530,7 @@ export async function record($: Engine, root: string, kind: string, key: string,
     const list = ((await $.store.get(`ledger:${root}`)) as Failure[] | undefined) ?? []
     const at = await $.clock.now()
     await $.store.set(`ledger:${root}`, [...list, { at, kind, key, detail: detail.slice(0, 300) }].slice(-300))
-    await keepMemory($, root, list, { at, kind, key, detail, ...(person === true ? { person } : {}) })
+    await keepMemory($, root, async () => list, { at, kind, key, detail, ...(person === true ? { person } : {}) })
     await bump($, root, kind)
   })
 }
@@ -550,7 +550,7 @@ export async function recordLesson($: Engine, root: string, key: string, detail:
     const count = (known?.count ?? 0) + 1
     const entry: Failure = { at, kind: 'lesson', key, detail: detail.slice(0, 300), count, auto: true }
     await $.store.set(`ledger:${root}`, [...list.filter(one => one !== known), entry].slice(-300))
-    await keepMemory($, root, list, { at, kind: 'lesson', key, detail })
+    await keepMemory($, root, async () => list, { at, kind: 'lesson', key, detail })
     await bump($, root, 'lesson')
 
     return count
@@ -559,6 +559,18 @@ export async function recordLesson($: Engine, root: string, key: string, detail:
 
 export async function ledger($: Engine, root: string): Promise<Failure[]> {
   return ((await $.store.get(`ledger:${root}`)) as Failure[] | undefined) ?? []
+}
+
+/**
+ * Remembers one dead end the builder gave a handoff it wrote (specs/memory):
+ * one occurrence of kind `dead-end`, keyed by its text, in the memory only
+ * (the ledger does not keep dead ends). In turn with the records, as they are.
+ */
+export async function rememberDeadEnd($: Engine, root: string, text: string): Promise<void> {
+  await inTurn(root, async () => {
+    const at = await $.clock.now()
+    await keepMemory($, root, () => ledger($, root), { at, kind: 'dead-end', key: deadEndKey(text), detail: text })
+  })
 }
 
 /**

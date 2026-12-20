@@ -257,7 +257,7 @@ describe('4. the cold-start briefing', () => {
     await approved($, w)
     await $.tool.call({ tool: 'mcp__devloop__devloop_handoff', objective: 'Sign-in', nextStep: 'the second half' })
     await prompt($)
-    expect(lastContext(w)).toMatch(/devloop cold-start briefing: you are starting cold on the approved spec "login"[\s\S]*The end of the last handoff:[\s\S]*Next step: the second half/)
+    expect(lastContext(w)).toMatch(/devloop cold-start briefing: you are starting cold on the approved spec "login"[\s\S]*From the last handoff:[\s\S]*Next step: the second half/)
     expect(lastContext(w)).not.toMatch(/what the working tree says/)
     await prompt($)
     expect(lastContext(w)).not.toMatch(/cold-start/)

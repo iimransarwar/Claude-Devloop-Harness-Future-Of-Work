@@ -40,7 +40,8 @@ import { checksForChange, isAtLimit, limitLines, NO_LIMIT } from './limits'
 import { countFailedRound, limitNow, notePassing, reachLimit } from './rounds'
 import { audit, auditOf, isFromPerson, keepRecord, listOf, meterCost } from './journal'
 import { hit, papercutGroups, papercutGroup, PAPERCUTS_PER_TURN } from './ledger'
-import type { Hits, Papercut, PapercutClose } from './ledger'
+import type { Hits, Papercut, PapercutClose, Tombstone } from './ledger'
+import { fileRecall, recallLines } from './memory'
 import { syncRegressions } from './regress'
 import { auditLine, clip } from './records'
 import type { Actor, AuditEvent } from './records'
@@ -74,7 +75,7 @@ import { finishesTask, isTaskStatePath, sessionCheckProblems, tasksEditRefusalOf
 import type { TasksFacts } from './tasks'
 import {
   abandonStale, activityOf, addOpenQuestion, runningOf, brief, bump, cacheOf, recordLesson, checkReviewDiff, currentBranch, envFor, factsOf, filesUnder, unsavedUnder, forget, git, heldMainRoot, heldPolicy, coverageNow, locate, look, loopOf, markError,
-  metrics, modeInForce, modeOf, note, outputPath, policyInForce, questionsOf, readFeatures, record, refresh, remoteOf, restore, runFeatures, save, saveCache, sectionOf,
+  memoryNow, metrics, modeInForce, modeOf, note, outputPath, policyInForce, questionsOf, readFeatures, record, rememberDeadEnd, refresh, remoteOf, restore, runFeatures, save, saveCache, sectionOf,
   setActivity, setSection, settingsDraftOf, snapshot, snapshotInForce, setTab, stateDirOf, stateRootOf, realRootOf, tabOf, tasksFactsOf, updateSettingsDraft, verifyNow, withGlobs, withSnapshot, placesOf, judgeFeatureCheck,
 } from './state'
 import type { Engine, Place } from './state'
@@ -574,6 +575,12 @@ const fresh = () => ({
     isBriefed: false,
     /** Prompts the briefing did not fit: after two it counts as told. */
     briefingTries: 0,
+    /** Whether this thread was given the memory source (specs/memory), by the briefing's rule. */
+    isRecalled: false,
+    /** Prompts the memory source was offered on and did not fit: after two it counts as given. */
+    recallTries: 0,
+    /** The files an edit's result was told the review findings of, in this thread. */
+    recalledFiles: [] as string[],
     /** The response time an idle-gap toast was given for, so it is given once per gap. */
     idleToldFor: null as number | null,
     /** Whether this thread's system prompt carries the section, as kept in plugin state by session id (F6). */
@@ -846,8 +853,39 @@ async function observe($: Engine, e: { tool: unknown; agentId?: string } & Recor
     await $.store.set(`attribution:${at.root}`, live.attribution).catch(() => undefined)
   }
   const note = await pressureCheck($, cfg)
+  // The first edit in a thread of a file reviewers flagged before: one line, counts and a date, never a finding's words (specs/memory).
+  const recalled = EDITS.includes(tool) && named !== null ? await editRecall($, at.root, relative(at.root, at.cwd, named)).catch(() => null) : null
+  const added = [...(note === null ? [] : [`devloop context: ${note}`]), ...(recalled === null ? [] : [recalled])]
 
-  return note === null ? ran : { ...ran, context: [...(ran.context ?? []), `devloop context: ${note}`] }
+  return added.length === 0 ? ran : { ...ran, context: [...(ran.context ?? []), ...added] }
+}
+
+/** The memory source's lines for a repository, from the memory and the tombstones as the store holds them now. */
+async function recallNow($: Engine, root: string): Promise<string[]> {
+  return recallLines(await memoryNow($, root), await listOf<Tombstone>($, `tombstones:${root}`))
+}
+
+/**
+ * The line an edit's result gains for a file inside the repository with two
+ * or more remembered review findings, once per file in a thread; null
+ * otherwise. The tombstones are read only for a file the memory names.
+ */
+async function editRecall($: Engine, root: string, file: string | null): Promise<string | null> {
+  if (file === null || file === '' || live.thread.recalledFiles.includes(file)) {
+    return null
+  }
+  const memory = await memoryNow($, root)
+  if (fileRecall(memory, [], file) === null) {
+    return null
+  }
+  const line = fileRecall(memory, await listOf<Tombstone>($, `tombstones:${root}`), file)
+  // Two edits in flight: the first to get here says it.
+  if (line === null || live.thread.recalledFiles.includes(file)) {
+    return null
+  }
+  live.thread.recalledFiles = [...live.thread.recalledFiles, file]
+
+  return line
 }
 
 /**
@@ -1223,6 +1261,9 @@ export const register: Register = on => {
       live.thread.emitted = {}
       live.thread.isBriefed = false
       live.thread.briefingTries = 0
+      live.thread.isRecalled = false
+      live.thread.recallTries = 0
+      live.thread.recalledFiles = []
     }
     live.thread.isCompacted = false
     const now = await $.clock.now()
@@ -1284,6 +1325,11 @@ export const register: Register = on => {
     sources.push({ key: 'findings', label: 'open findings for you', priority: 2, text: toFix.length > 0 ? toFix.map(one => `${one.id} ${one.file}:${one.line} ${one.problem.slice(0, 120)}`).join('\n') : null })
     const note = await pressureCheck($, cfg, usage)
     sources.push({ key: 'pressure', label: 'context', priority: 0, text: note, isEphemeral: true })
+    // What the repository has seen before, once per thread (specs/memory): only the harness's words, a person's lessons and the builder's dead ends.
+    if (!live.thread.isRecalled) {
+      const recalled = await recallNow($, at.root).catch(() => [] as string[])
+      sources.push({ key: 'memory', label: 'memory of this repository', priority: 2, text: recalled.length > 0 ? recalled.join('\n') : null, isEphemeral: true })
+    }
     const out = deltas(sources, live.thread.emitted, cfg.context.budgetTokens, isReset)
     live.thread.emitted = out.emitted
     // Told once per thread: when it is sent, or after two prompts it did not fit (devloop_status reads it then), never on every prompt.
@@ -1292,6 +1338,13 @@ export const register: Register = on => {
     } else if (sources.some(one => one.key === 'briefing')) {
       live.thread.briefingTries += 1
       live.thread.isBriefed = live.thread.briefingTries >= 2
+    }
+    // The memory by the same rule; a prompt with nothing to say is no try, so what is remembered later is said later.
+    if (out.deltas.some(one => one.key === 'memory')) {
+      live.thread.isRecalled = true
+    } else if (sources.some(one => one.key === 'memory' && one.text !== null)) {
+      live.thread.recallTries += 1
+      live.thread.isRecalled = live.thread.recallTries >= 2
     }
 
     const added = [...(out.text === null ? [] : [out.text]), ...(isQuestion ? [`devloop: ${NUDGE}`] : [])]
@@ -2381,6 +2434,12 @@ export const register: Register = on => {
     }
     // Kept in the harness's state, never the working tree: writing it moves no hash and no policy can point it elsewhere (F1, F5).
     await writeHandoff($, at, cfg, 'builder', input)
+    // The builder's own dead ends, once the handoff is written, are remembered for a later session; never a subagent's (specs/memory).
+    if (e.agentId === undefined) {
+      for (const one of input.deadEnds) {
+        await rememberDeadEnd($, at.root, one).catch(() => undefined)
+      }
+    }
 
     return { result: `Recorded in the harness's state, with the facts from the harness.${problems.length > 0 ? ` Note: ${problems.join('; ')}.` : ''} Finish the step you are on; a fresh session's first prompt is briefed from it.` }
   }).catch(() => ({ result: 'devloop: the handoff could not be written. Tell the person what you would have written.' }))
@@ -2462,7 +2521,11 @@ export const register: Register = on => {
       $.ui.toast(`devloop: papercut ${one.group} was filed again after a person closed it (a regression): ${clip(happened, 80)}`, { timeoutMs: 12_000 })
     }
 
-    return { result: `Filed as ${one.id} in group ${one.group}${group !== undefined && group.count > 1 ? ` (filed ${group.count} times)` : ''}. Carry on with your work.` }
+    // A group a person closed: their note and its date, so a fix they made is tried before it is filed again (specs/memory).
+    const closed = group?.closed ?? null
+    const closeNote = closed === null ? '' : ` A person closed this group on ${new Date(closed.at).toISOString().slice(0, 10)} with this note: "${closed.note}". If the note does not fix it here, say so in your report.`
+
+    return { result: `Filed as ${one.id} in group ${one.group}${group !== undefined && group.count > 1 ? ` (filed ${group.count} times)` : ''}.${closeNote} Carry on with your work.` }
   }).catch(() => ({ result: 'devloop: the papercut could not be filed. Carry on.' }))
 
   // ------------------------------------------------------------ the pane

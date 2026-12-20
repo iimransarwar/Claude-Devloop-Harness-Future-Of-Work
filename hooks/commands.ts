@@ -8,7 +8,7 @@ import { cacheReport, EMPTY_CACHE } from './cache'
 import { CHECK_ENV_BASE, DEFAULTS as FRESH_CFG } from './config'
 import type { Config, Step } from './config'
 import { groundingMode } from './grounding'
-import { appendEntry, attributionReport, closeQuestion, handoffEntry, handoffEntries, handoffTime, isHandoffStale, questionsReport, tailLines } from './context'
+import { appendEntry, attributionReport, closeQuestion, handoffEntry, handoffEntries, handoffTime, isHandoffStale, questionsReport } from './context'
 import type { BriefFacts, HandoffInput } from './context'
 import { testHashesOf } from './evidence'
 import { approvalsFor, approvers, featureCounts, gate, isCapSpent, isShippable, isStallSpent, tierFor } from './gate'
@@ -21,6 +21,7 @@ import { actorOf, audit, confirm, inputsOf, isFromPerson, keepRecord } from './j
 import { modeCommand, modesPicker, workOf } from './work'
 import { costStep, EMPTY_COSTS } from './ledger'
 import type { Costs } from './ledger'
+import { handoffLines } from './memory'
 import {
   afterClose, auditCommand, closeChange, defectCommand, evalCommand, learnCommand, metricsCommand, papercutsCommand, pruneCommand, regressionsCommand, reportCommand,
 } from './learning'
@@ -928,7 +929,8 @@ export async function briefFacts($: Engine, at: Place, loop: Loop): Promise<Brie
   const isStale = isHandoffStale(last, now, loop.tally.startedAt)
 
   return {
-    handoffTail: isStale ? [] : tailLines(handoff, 6),
+    // The last entry's objective, next step and decisions, never its file list; a facts-only entry, its last lines (specs/memory).
+    handoffTail: isStale ? [] : handoffLines(last),
     staleHandoff: isStale ? new Date(handoffTime(last)).toISOString().slice(0, 10) : null,
     phase: loop.phase,
     spec: loop.spec,

@@ -732,12 +732,22 @@ The harness's own text sits in the cached part and never changes during a
 session; what changes goes in the short note at the end.
 
 - **Cold start.** The first prompt of a session (or after `/clear`) with a
-  change open carries a short briefing: the end of the last handoff (one
-  written before the change began, or over three days old, is named by its
-  date and not repeated), the phase, ready and failing features, the last failure, findings awaiting
+  change open carries a short briefing: the last handoff's objective, next
+  step and decisions, never its file list (one written before the change
+  began, or over three days old, is named by its date and not repeated), the
+  phase, ready and failing features, the last failure, findings awaiting
   you, open questions. A briefing that does not fit the budget comes with a
   later prompt; one larger than the whole budget is sent cut, pointing at
   `devloop_status`.
+- **Memory.** The first prompt of a thread also carries, once, a few lines
+  of what the repository has seen before, in the harness's words: up to
+  three lessons a person typed with `/devloop lesson`, three dead ends from
+  the builder's handoffs (however old), and the five failures repeated most
+  (a failed check with its last output's first line, quoted), at most 1,000
+  characters. The first edit in a thread of a file with two or more
+  remembered review findings gets one line on its result: how many, and
+  when the last was. No reviewer's, proposer's or subagent's words are ever
+  recalled.
 - **Context pressure.** Past the warn level the agent is told to finish the
   step and not start a new feature; past the save level you get a toast and
   the agent is told to call `devloop_handoff` now. Each is said once per level
