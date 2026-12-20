@@ -2,12 +2,14 @@
 // (specs/memory): one item per kind, key and whether a person typed it, for
 // the kinds /devloop learn groups and for a handoff's dead ends; the eviction
 // past 1,000 items; the memory as ledger entries, so the repeats are computed
-// as they always were; and the few lines given back to the builder, in the
+// as they always were; the few lines given back to the builder, in the
 // harness's words (a person's lesson and the builder's own dead ends aside,
-// nothing anyone else wrote). Pure: no `$`; hooks/state.ts reads and writes
-// `memory:<root>`.
+// nothing anyone else wrote); and what each file cost across sessions. Pure:
+// no `$`; hooks/state.ts reads and writes `memory:<root>` and
+// `attribution-all:<root>`.
 
 import { tailLines } from './context'
+import type { Attribution } from './context'
 import { groupOf, learnGroups, weightOf } from './ledger'
 import type { Entry, Tombstone } from './ledger'
 import { digest } from './output'
@@ -250,4 +252,63 @@ export function handoffLines(entry: string): string[] {
   return [objective, next, decisions.length > 0 ? `Decisions: ${decisions.slice(0, 3).join('; ')}` : undefined]
     .filter((line): line is string => line !== undefined)
     .map(line => clip(line, 160))
+}
+
+// ---------------------------------------------------------------- what each file cost, across sessions
+
+/** What each file put into earlier sessions' context (`attribution-all:<root>`), an estimate, by repository-relative path. */
+export type AttributionAll = {
+  shape: 'attribution-all-1'
+  /** Sessions folded in. */
+  sessions: number
+  /** The session folded last: a session is folded once. */
+  folded: string | null
+  files: Record<string, { reads: number; tokens: number; sessions: number }>
+}
+
+export const EMPTY_ATTRIBUTION_ALL: AttributionAll = { shape: 'attribution-all-1', sessions: 0, folded: null, files: {} }
+
+/** Files kept across sessions, at most: the smallest by tokens go first. */
+export const ATTRIBUTION_FILES = 300
+
+/** The record as stored; anything of another shape reads as empty. */
+export function attributionAllOf(stored: unknown): AttributionAll {
+  const one = stored as Partial<AttributionAll> | null | undefined
+  const isKept = typeof one === 'object' && one !== null && one.shape === 'attribution-all-1' && typeof one.sessions === 'number'
+    && (one.folded === null || typeof one.folded === 'string') && typeof one.files === 'object' && one.files !== null
+
+  return isKept ? (one as AttributionAll) : EMPTY_ATTRIBUTION_ALL
+}
+
+/**
+ * The record with one finished session folded in: each of its files' reads
+ * and tokens added, and one more session for each file and for the record.
+ * The same record when the session has no id or is the one folded last.
+ */
+export function foldAttribution(all: AttributionAll, session: Attribution): AttributionAll {
+  if (session.sessionId === null || session.sessionId === all.folded) {
+    return all
+  }
+  const files = { ...all.files }
+  for (const [file, one] of Object.entries(session.files)) {
+    const was = files[file]
+    files[file] = { reads: (was?.reads ?? 0) + one.reads, tokens: (was?.tokens ?? 0) + one.tokens, sessions: (was?.sessions ?? 0) + 1 }
+  }
+  const kept = Object.keys(files).length > ATTRIBUTION_FILES ? Object.fromEntries(Object.entries(files).sort((a, b) => b[1].tokens - a[1].tokens).slice(0, ATTRIBUTION_FILES)) : files
+
+  return { shape: 'attribution-all-1', sessions: all.sessions + 1, folded: session.sessionId, files: kept }
+}
+
+/** What `/devloop metrics` and the status tool's detail add: the files that cost most across sessions, or nothing before a session is folded. */
+export function attributionAllReport(all: AttributionAll, top = 5): string[] {
+  if (all.sessions < 1) {
+    return []
+  }
+  const plural = (n: number, word: string): string => `${n} ${word}${n === 1 ? '' : 's'}`
+  const files = Object.entries(all.files).sort((a, b) => b[1].tokens - a[1].tokens).slice(0, top)
+
+  return [
+    `Context cost across sessions (${plural(all.sessions, 'earlier session')}, an estimate):`,
+    files.length > 0 ? `  top files: ${files.map(([name, one]) => `${name} ~${one.tokens} tokens in ${plural(one.reads, 'read')} over ${plural(one.sessions, 'session')}`).join('; ')}` : '  top files: none read',
+  ]
 }

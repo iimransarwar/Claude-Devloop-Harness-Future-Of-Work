@@ -41,7 +41,7 @@ import { countFailedRound, limitNow, notePassing, reachLimit } from './rounds'
 import { audit, auditOf, isFromPerson, keepRecord, listOf, meterCost } from './journal'
 import { hit, papercutGroups, papercutGroup, PAPERCUTS_PER_TURN } from './ledger'
 import type { Hits, Papercut, PapercutClose, Tombstone } from './ledger'
-import { fileRecall, recallLines } from './memory'
+import { attributionAllReport, fileRecall, recallLines } from './memory'
 import { syncRegressions } from './regress'
 import { auditLine, clip } from './records'
 import type { Actor, AuditEvent } from './records'
@@ -74,7 +74,7 @@ import { missingDeps } from './spec'
 import { finishesTask, isTaskStatePath, sessionCheckProblems, tasksEditRefusalOf, writesTaskState } from './tasks'
 import type { TasksFacts } from './tasks'
 import {
-  abandonStale, activityOf, addOpenQuestion, runningOf, brief, bump, cacheOf, recordLesson, checkReviewDiff, currentBranch, envFor, factsOf, filesUnder, unsavedUnder, forget, git, heldMainRoot, heldPolicy, coverageNow, locate, look, loopOf, markError,
+  abandonStale, activityOf, addOpenQuestion, attributionAllNow, foldEarlierSession, runningOf, brief, bump, cacheOf, recordLesson, checkReviewDiff, currentBranch, envFor, factsOf, filesUnder, unsavedUnder, forget, git, heldMainRoot, heldPolicy, coverageNow, locate, look, loopOf, markError,
   memoryNow, metrics, modeInForce, modeOf, note, outputPath, policyInForce, questionsOf, readFeatures, record, rememberDeadEnd, refresh, remoteOf, restore, runFeatures, save, saveCache, sectionOf,
   setActivity, setSection, settingsDraftOf, snapshot, snapshotInForce, setTab, stateDirOf, stateRootOf, realRootOf, tabOf, tasksFactsOf, updateSettingsDraft, verifyNow, withGlobs, withSnapshot, placesOf, judgeFeatureCheck,
 } from './state'
@@ -605,6 +605,8 @@ const fresh = () => ({
   pressure: { level: 0, at: 0 } as PressureState,
   /** What tool results put into the main conversation this session, estimated. */
   attribution: EMPTY_ATTRIBUTION as Attribution,
+  /** The root and session an earlier session's context cost was last folded for (specs/memory): once per session. */
+  foldedFor: null as string | null,
   /** Questions recorded per main-loop turn, for the rate limit. */
   questionsIn: new Map<string, number>(),
   /** Papercuts filed per main-loop turn, for the rate limit. */
@@ -848,6 +850,7 @@ async function observe($: Engine, e: { tool: unknown; agentId?: string } & Recor
   const named = typeof e.file_path === 'string' ? e.file_path : typeof e.notebook_path === 'string' ? e.notebook_path : null
   const file = named === null ? null : relative(at.root, at.cwd, named) ?? named
   const sessionId = await $.session.id().catch(() => null)
+  await foldOnce($, at.root, sessionId).catch(() => undefined)
   live.attribution = attribute(live.attribution, sessionId, tool, tool === 'Read' ? file : null, chars)
   if (live.calls % 5 === 0) {
     await $.store.set(`attribution:${at.root}`, live.attribution).catch(() => undefined)
@@ -858,6 +861,20 @@ async function observe($: Engine, e: { tool: unknown; agentId?: string } & Recor
   const added = [...(note === null ? [] : [`devloop context: ${note}`]), ...(recalled === null ? [] : [recalled])]
 
   return added.length === 0 ? ran : { ...ran, context: [...(ran.context ?? []), ...added] }
+}
+
+/**
+ * Folds what an earlier session's files cost (`attribution:<root>` as it was
+ * stored) into the record across sessions, the first time this session is
+ * handled here (specs/memory): before anything of this session overwrites it.
+ */
+async function foldOnce($: Engine, root: string, sessionId: string | null): Promise<void> {
+  const key = `${root}\n${sessionId ?? ''}`
+  if (sessionId === null || live.foldedFor === key) {
+    return
+  }
+  await foldEarlierSession($, root, sessionId)
+  live.foldedFor = key
 }
 
 /** The memory source's lines for a repository, from the memory and the tombstones as the store holds them now. */
@@ -903,6 +920,7 @@ async function meter($: Engine, e: { usage?: TurnUsage; durationMs: number }): P
   const usage = e.usage
   const now = await $.clock.now()
   const sessionId = await $.session.id().catch(() => null)
+  await foldOnce($, at.root, sessionId).catch(() => undefined)
   const prefix = digest(`${live.thread.isSectionOn === true ? RULES : ''}\n${TOOLS_HASH}`)
   let miss: Miss | null = null
   await saveCache($, at.root, before => {
@@ -1145,6 +1163,8 @@ export const register: Register = on => {
     const at = await wake($).catch(() => null)
     await registerActions($, at?.isOptedIn === true).catch(() => undefined)
     if (at !== null && at.isOptedIn) {
+      // What the last session's files cost is kept across sessions before this one's is counted (specs/memory).
+      await foldOnce($, at.root, await $.session.id().catch(() => null)).catch(() => undefined)
       if (e.isInteractive && await opensAtStart($, e.surface, at).catch(() => false)) {
         void Promise.resolve().then(() => $.ui.open(PANE_OPEN)).catch(() => undefined)
       }
@@ -1254,6 +1274,7 @@ export const register: Register = on => {
     // What the classic hooks recorded while the module did not judge (D1): into the ledger and the audit trail.
     await foldInbox($, at).catch(() => undefined)
     const sessionId = await $.session.id().catch(() => null)
+    await foldOnce($, at.root, sessionId).catch(() => undefined)
     const isNewThread = live.thread.sessionId !== sessionId
     const isReset = isNewThread || live.thread.isCompacted
     if (isNewThread) {
@@ -1375,6 +1396,12 @@ export const register: Register = on => {
       await abandonBackground($, at).catch((error: unknown) => {
         $.ui.log(`devloop: the background runs could not be dropped at the session's end: ${String(error)}`, { to: 'debug' })
       })
+      // The session's context cost is kept as it ends, so the next session folds all of it (specs/memory).
+      const ending = await $.session.id().catch(() => null)
+      await foldOnce($, at.root, ending).catch(() => undefined)
+      if (live.attribution.sessionId !== null) {
+        await $.store.set(`attribution:${at.root}`, live.attribution).catch(() => undefined)
+      }
     }
     // The session ends: the polling of follow-ups stops; their record stays for a later session (D2).
     if (e.reason !== 'clear') {
@@ -2029,7 +2056,7 @@ export const register: Register = on => {
     const policy = (await policyInForce($, at, snap)) ?? inForce
     const questions = openQuestions(await questionsOf($, at.root))
     // The meters only on request: they are never put into context by default.
-    const detail = e.detail === true ? ['', ...cacheReport(await cacheOf($, at.root)), ...attributionReport(live.attribution)] : []
+    const detail = e.detail === true ? ['', ...cacheReport(await cacheOf($, at.root)), ...attributionReport(live.attribution), ...attributionAllReport(await attributionAllNow($, at.root))] : []
 
     // The other sessions' claims, only when another session holds one (D2): a single session sees nothing of them.
     const { claims, session, now } = await buildClaims($, at, loop)

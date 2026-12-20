@@ -6405,7 +6405,8 @@ var RESIDUAL_RISKS = [
   { id: "A30", line: "The proposer is a model reading failure samples (4.17)" },
   { id: "A31", line: "A spec can describe confidential work in words the credential scan does not catch (4.18)" },
   { id: "A32", line: "The library does not judge fit, nor merge a folder two people wrote at once (4.18)" },
-  { id: "A33", line: "Two sessions on one repository can lose a record to each other (specs/memory)" }
+  { id: "A33", line: "Two sessions on one repository can lose a record to each other (specs/memory)" },
+  { id: "A34", line: "What the memory gives back is still words: a lesson shared through the library, a quoted check line (specs/memory)" }
 ];
 
 // hooks/sandbox.ts

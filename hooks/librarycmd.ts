@@ -2,17 +2,18 @@
 // where it lives (the person's choice, kept in the store under a key of no
 // repository), saving an approved spec into it at /devloop done and on a
 // person's /devloop library save, the devloop_library tool's search, a
-// defect recorded later against a saved change, doctor's lines, and the
-// person's /devloop library commands. The entry, the index's lines, the
-// scan and the ranking are pure, in library.ts. The harness writes the
-// folder; it never commits, pulls or pushes it.
+// defect recorded later against a saved change, doctor's lines, the
+// person's /devloop library commands, and the lessons people typed
+// (`lessons.jsonl`, specs/memory). The entry, the index's lines, the scan
+// and the ranking are pure, in library.ts. The harness writes the folder; it
+// never commits, pulls or pushes it.
 
 import type { CommandRunInput, CommandRunResult } from 'claude-code'
 
 import type { Loop } from '../types'
 import type { Config } from './config'
 import { actorOf, audit, checkRecord, confirm, isFromPerson, listOf } from './journal'
-import { contentHash, entryOf, indexLine, listLine, readIndex, resultText, scanSpecFiles, searchLibrary } from './library'
+import { contentHash, entryOf, indexLine, lessonLine, lessonOf, listLine, readIndex, readLessons, resultText, scanSpecFiles, searchLessons, searchLibrary, SEARCH_LIMIT } from './library'
 import type { IndexState, LibraryEntry } from './library'
 import { clip, firstLine, HARNESS_VERSION, validate } from './records'
 import type { Actor } from './records'
@@ -67,9 +68,8 @@ export async function librarySpellings($: Engine): Promise<string[]> {
   return real === null || real === dir ? [dir] : [dir, real]
 }
 
-/** The index's text, or '' when there is none yet; rejects when it is there and cannot be read (never overwritten then). */
-async function indexText($: Engine, dir: string): Promise<string> {
-  const file = `${dir}/index.jsonl`
+/** A library file's text, or '' when there is none yet; rejects when it is there and cannot be read (never overwritten then). */
+async function textOf($: Engine, file: string): Promise<string> {
   if (!(await $.fs.exists(file).catch(() => false))) {
     return ''
   }
@@ -77,6 +77,14 @@ async function indexText($: Engine, dir: string): Promise<string> {
 
   return typeof text === 'string' ? text : ''
 }
+
+/** The index's text, or '' when there is none yet; rejects when it is there and cannot be read (never overwritten then). */
+async function indexText($: Engine, dir: string): Promise<string> {
+  return textOf($, `${dir}/index.jsonl`)
+}
+
+/** Where a library keeps the lessons people typed (specs/memory). */
+const lessonsFile = (dir: string): string => `${dir}/lessons.jsonl`
 
 /** The index as it stands; empty when it cannot be read. */
 async function indexOf($: Engine, dir: string): Promise<IndexState> {
@@ -86,14 +94,46 @@ async function indexOf($: Engine, dir: string): Promise<IndexState> {
 /** Appends run one after another, so two lines never overwrite each other. */
 let chain: Promise<unknown> = Promise.resolve()
 
+/** Runs one append after the one before it has finished; a failed one does not stop the next. */
+function inOrder<T>(work: () => Promise<T>): Promise<T> {
+  const step = chain.then(work)
+  chain = step.catch(() => undefined)
+
+  return step
+}
+
+/** A file's text with one line added: the engine's files have no append, so it is read and written whole. */
+const withLine = (before: string, line: string): string => `${before}${before === '' || before.endsWith('\n') ? '' : '\n'}${line}\n`
+
 /** Appends one line to the index: only the harness writes it, and a line is never edited. */
 async function appendIndex($: Engine, dir: string, line: string): Promise<void> {
-  const step = chain.then(async () => {
+  await inOrder(async () => {
     const before = await indexText($, dir)
-    await $.fs.write(`${dir}/index.jsonl`, `${before}${before === '' || before.endsWith('\n') ? '' : '\n'}${line}\n`)
+    await $.fs.write(`${dir}/index.jsonl`, withLine(before, line))
   })
-  chain = step.catch(() => undefined)
-  await step
+}
+
+/**
+ * Appends a person's lesson to the library's `lessons.jsonl` (specs/memory),
+ * unless a line with its id is there already: `saved`, `known`, or `failed`
+ * when the file could not be read or written (never overwritten then). The
+ * caller decides whose lesson it is and whether the policy lets it go.
+ */
+export async function saveLesson($: Engine, at: Place, text: string, now: number): Promise<{ kind: 'saved' | 'known' | 'failed'; file: string }> {
+  const { dir } = await libraryOf($)
+  const file = lessonsFile(dir)
+  const one = lessonOf(projectOf(at), text, now)
+  const kind = await inOrder(async (): Promise<'saved' | 'known'> => {
+    const before = await textOf($, file)
+    if (readLessons(before).some(each => each.id === one.id)) {
+      return 'known'
+    }
+    await $.fs.write(file, withLine(before, JSON.stringify(one)))
+
+    return 'saved'
+  }).catch(() => 'failed' as const)
+
+  return { kind, file }
 }
 
 /** An entry as a record holds it: without the index's order. */
@@ -210,9 +250,23 @@ export async function noteLibraryDefect($: Engine, at: Place, cfg: Config, chang
   await appendIndex($, ref.dir, indexLine(entry))
 }
 
-/** The devloop_library tool (decision 4): the index searched, then each result's criteria from its entry.json. Reads only. */
+/**
+ * The devloop_library tool (decision 4): the index searched, then each
+ * result's criteria from its entry.json; after that, whatever it said, the
+ * lessons people recorded that match, from any project (specs/memory). Reads only.
+ */
 export async function searchCommand($: Engine, query: string, limit: unknown): Promise<string> {
   const { dir } = await libraryOf($)
+  const head = await searchEntries($, dir, query, limit)
+  const lessons = searchLessons(readLessons(await textOf($, lessonsFile(dir)).catch(() => '')), query, Number.MAX_SAFE_INTEGER)
+
+  return lessons.length === 0
+    ? head
+    : [head, `Lessons people recorded (${lessons.length} matching), the most matching words first:`, ...lessons.slice(0, SEARCH_LIMIT).map(lessonLine)].join('\n')
+}
+
+/** The entries' part of the search's answer. */
+async function searchEntries($: Engine, dir: string, query: string, limit: unknown): Promise<string> {
   const index = await indexOf($, dir)
   if (index.entries.length === 0) {
     return `The spec library (${dir}) holds no entries yet.`

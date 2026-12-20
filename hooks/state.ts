@@ -27,8 +27,8 @@ export { NO_SNAPSHOT, SWEEP_CAP, SWEEP_SKIPS, checkArgv, pathspecsOf, readSnapsh
 export type { Snapshot } from './scripts'
 import { addQuestion, EMPTY_ATTRIBUTION } from './context'
 import type { Attribution } from './context'
-import { deadEndKey, EMPTY_MEMORY, isRemembered, memoryOf, remember, seedMemory } from './memory'
-import type { Memory } from './memory'
+import { attributionAllOf, deadEndKey, EMPTY_MEMORY, foldAttribution, isRemembered, memoryOf, remember, seedMemory } from './memory'
+import type { AttributionAll, Memory } from './memory'
 import { evidenceOf } from './evidence'
 import { carryKey, coverageOf, featureCounts, tierFor } from './gate'
 import type { CarryFact, Coverage, GateFacts } from './gate'
@@ -612,6 +612,29 @@ export async function saveCache($: Engine, root: string, change: (state: CacheSt
 /** The context-cost estimate a session last kept. */
 export async function attributionOf($: Engine, root: string): Promise<Attribution> {
   return ((await $.store.get(`attribution:${root}`)) as Attribution | undefined) ?? EMPTY_ATTRIBUTION
+}
+
+/** What each file cost earlier sessions (`attribution-all:<root>`, specs/memory); another shape reads as empty. */
+export async function attributionAllNow($: Engine, root: string): Promise<AttributionAll> {
+  return attributionAllOf(await $.store.get(`attribution-all:${root}`))
+}
+
+/**
+ * Folds the session `attribution:<root>` holds into the record across
+ * sessions when it is another session than `sessionId` and not folded yet:
+ * called before anything of this session overwrites it, so what was stored
+ * is what is folded.
+ */
+export async function foldEarlierSession($: Engine, root: string, sessionId: string | null): Promise<void> {
+  const stored = await attributionOf($, root)
+  if (stored.sessionId === null || stored.sessionId === sessionId) {
+    return
+  }
+  const all = await attributionAllNow($, root)
+  const next = foldAttribution(all, stored)
+  if (next !== all) {
+    await $.store.set(`attribution-all:${root}`, next)
+  }
 }
 
 /** Every question the builder recorded for a person, open and closed. */

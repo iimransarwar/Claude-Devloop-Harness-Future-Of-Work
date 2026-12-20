@@ -773,7 +773,11 @@ session; what changes goes in the short note at the end.
   `/devloop metrics` and `devloop_status` with `detail`, never put into
   context.
 - **Context cost.** Which tools and files put the most into the session, an
-  estimate from result sizes, in the same two places.
+  estimate from result sizes, in the same two places. What each file cost
+  earlier sessions is kept when a session ends (up to 300 files), and shown
+  beneath it: `Context cost across sessions (<n> earlier sessions, an
+  estimate):`, then the five files that cost most, each with its tokens,
+  reads and sessions.
 - **Open questions.** The agent records a question only you can settle with
   `devloop_question` (at most three per turn); it never blocks. You list and
   close them with `/devloop questions`.
@@ -833,7 +837,7 @@ reach the check, and the shell reads no profile or rc file.
 | `devloop_papercut` | Files a friction report (`tried`, `expected`, `happened`, `suggestedFix`, `subject?`); never blocks, three per turn; grouped for `/devloop papercuts`. |
 | `devloop_claim` | Claims one feature of the active spec for this session (`feature`), under a lease its activity renews. Only matters when more than one session works in the repository; the first `feature_check` on an unclaimed feature claims it too. |
 | `devloop_release` | Gives up this session's claim on a feature (`feature`), so another session may take it. |
-| `devloop_library` | Searches your [spec library](#the-spec-library) (`query`, `limit?`: 5 by default, at most 10), changing nothing: the entries holding the most of the query's words, each with its folder, project, name, kind, intent, outcome and acceptance criteria. |
+| `devloop_library` | Searches your [spec library](#the-spec-library) (`query`, `limit?`: 5 by default, at most 10), changing nothing: the entries holding the most of the query's words, each with its folder, project, name, kind, intent, outcome and acceptance criteria; then up to five of the lessons people recorded that match, from any project, each with its project and date. A word matches its other forms (`caching` and `cache`, `rules` and `rule`), and common words (`the`, `to`, `a`) are not counted. |
 
 All twelve are registered when the plugin loads, with the same descriptions in
 every session, and deferred behind tool search.
@@ -875,7 +879,7 @@ start opens it by itself only where it docks as a sidebar (`openPanelAtStart`).
 | `/devloop questions` | The agent's open questions for a person. |
 | `/devloop questions close <id> <answer>` | Answer and close one; the agent is told. A person's call. |
 | `/devloop learn` | The proposer's waiting proposals (each with its exact text and evidence) and the trial rules with their hits, shown to you only; then the failures seen more than once (refusals, check failures, findings by file, papercuts, lessons), with the cheapest durable fix for each and an eval task. Typed by you, it also starts a proposer run. |
-| `/devloop lesson <text>` | Record something that went wrong that the harness cannot see. It records two lessons itself: when the loop limit stops the agent, and when the same check fails twice in a row the same way. |
+| `/devloop lesson <text>` | Record something that went wrong that the harness cannot see. It records two lessons itself: when the loop limit stops the agent, and when the same check fails twice in a row the same way. A lesson you type is recalled at the start of later threads, and is also appended once to `lessons.jsonl` in the [spec library](#the-spec-library) (not with `"library": { "save": "off" }`); the answer says whether it was saved, was there already, or could not be written. A lesson the credential scan finds a credential in is recorded nowhere, and you are told to say it without the value. An agent's lesson is recorded, never recalled or saved. |
 | `/devloop rules` | Learned rules: trial rules (pattern, globs, why, hits, last hit), promoted rules, and waiting proposals. A person's. |
 | `/devloop rules promote <id>` | A dialog with the trial rule's pattern, globs, why and each hit; on yes it refuses at once on this machine, and the command prints the entry to add to `rules` in devloop.json so it holds everywhere. Audited. A person's call. |
 | `/devloop rules drop <id> <reason>` | Remove a trial or promoted rule or a waiting proposal, with a tombstone so it is not proposed again unless the failure returns. Audited. A person's call. |
@@ -1275,6 +1279,11 @@ gate uses on a diff's added lines: a hit stops the save, naming the file and
 line (never the value), and the change still closes. A spec folder your
 `secrets` globs match is never copied, and `"library": { "save": "off" }`
 keeps a project's specs out of the library altogether.
+
+Beside the entries, `lessons.jsonl` holds the lessons people typed with
+`/devloop lesson`, one JSON line each (`library-lesson@1`: its id, the
+project, when, and the text cut to 300 characters), each kept once per
+project, only ever appended.
 
 The agent searches it with `devloop_library`, then reads an entry's `SPEC.md`
 from its folder: reads inside the library are allowed for every agent, and
