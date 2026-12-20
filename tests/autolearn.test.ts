@@ -1,4 +1,4 @@
-import { describe, expect, test } from 'claude-code/testing'
+import { describe, expect, mock, test } from 'claude-code/testing'
 
 import {
   breadthOf, EMPTY_LEARNED, judgeLearned, learnedOf, learnedRules, limitLesson, parseProposals, pendingGroups, repeatLesson, sweepLearned, trialReason, withHits,
@@ -212,7 +212,9 @@ describe('learn runs by itself (decision 2)', () => {
   })
 
   test('the answer: good lines are kept, a bad one dropped and counted, the person told once with counts only', async ($, on) => {
-    const w = world(on, LEARN)
+    // The mock clock: a person's learn starts the builder's turn from a zero-delay timer (specs/elicitation).
+    const clock = mock.clock(on, { now: 1000 })
+    const w = world(on, LEARN, { isClockMocked: true })
     w.store['ledger:/repo'] = repeats()
     w.tracked = ['src/a.ts']
     w.files['/repo/src/a.ts'] = 'export const a = 1\n'
@@ -241,8 +243,10 @@ describe('learn runs by itself (decision 2)', () => {
     const learn = await run($, 'learn')
     expect(learn.isTextDisplayOnly).toBe(true)
     expect(learn.text).toMatch(/Trial rules \(1;[^]*learn-1[^]*Waiting proposals \(1;[^]*learn-2 {2}instruction in CLAUDE.md[^]*text: Never edit REVIEW.md: ask the person.[^]*Failures seen more than once/)
-    expect(learn.context?.join('\n')).not.toMatch(/Never edit|use the logger/)
-    expect(learn.context?.[1]).toMatch(/cheapest durable fix/)
+    await clock.advance(1)
+    const told = w.submitted.filter(one => /cheapest durable fix/.test(one))
+    expect(told).toHaveLength(1)
+    expect(told.join('\n')).not.toMatch(/Never edit|use the logger/)
   })
 
   test('the format, pure: fields around a pattern that holds " | ", prose ignored, unknown group and kind dropped', () => {
@@ -439,7 +443,9 @@ describe('a person only promotes (decision 4)', () => {
 
 describe('auto: off and propose (decision 5)', () => {
   test('off: no lesson, no run, no trial rule at work; learn works as before', async ($, on) => {
-    const w = world(on, { ...CONFIG, loop: { failedRounds: 1 }, learning: { auto: 'off' } })
+    // The mock clock: a person's learn starts the builder's turn from a zero-delay timer (specs/elicitation).
+    const clock = mock.clock(on, { now: 1000 })
+    const w = world(on, { ...CONFIG, loop: { failedRounds: 1 }, learning: { auto: 'off' } }, { isClockMocked: true })
     w.store['ledger:/repo'] = repeats()
     w.files['/repo/src/a.ts'] = 'a'
     withTrial(w)
@@ -456,7 +462,8 @@ describe('auto: off and propose (decision 5)', () => {
     const learn = await run($, 'learn')
     expect(learn.isTextDisplayOnly).toBeUndefined()
     expect(learn.text).toMatch(/^Failures seen more than once:/)
-    expect(learn.context?.[0]).toMatch(/cheapest durable fix/)
+    await clock.advance(1)
+    expect(w.submitted.filter(one => /cheapest durable fix/.test(one))).toHaveLength(1)
     expect(learners(w)).toEqual([])
   })
 

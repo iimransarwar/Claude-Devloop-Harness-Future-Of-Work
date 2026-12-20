@@ -7,6 +7,8 @@ export { workOf } from './modes'
 import type { Config } from './config'
 import { confirm } from './journal'
 import { depthNamed, depthOf, depthSwitchEffects, DOC_FILE, isDepthRelaxing, withRails, HOTFIX_LIMIT, isDepth, MAIN_ONLY, reproductionAfter, MODE_NAMES, MODES, modeNamed, modesLabel, modesOf, ownWork, planProgress, readPlan, scoreModes, signalsOf, suggestMode, suggestionText, withCommits, workLabel, workOf } from './modes'
+import { isAnswered, specNameOf } from './offers'
+import { offersNow, saveOffers } from './offering'
 import { matchesAny } from './rules'
 import { PLAN_COMMITS } from './scripts'
 import { approvers, tierFor } from './gate'
@@ -190,7 +192,8 @@ function isBusy(loop: Loop, work: Work): boolean {
  * side mode beside work under way. Anything else (leaving a mode with rails,
  * a rail-removing mode, reverse engineering, a mode a person set) is asked
  * of the person at the stop or their next prompt. Spec mode is
- * /devloop spec's.
+ * /devloop spec's: with no spec open and offers on, a proposed spec is kept
+ * and offered to the person at the next safe point (specs/elicitation).
  */
 export async function decideMode($: Engine, at: Place, cfg: Config, name: string, reason: string, as: string): Promise<string> {
   const mode = modeNamed(name)
@@ -199,6 +202,16 @@ export async function decideMode($: Engine, at: Place, cfg: Config, name: string
   }
   const loop = await loopOf($)
   const work = workOf(loop)
+  if (mode === 'spec' && loop.phase === 'idle' && cfg.elicitation.offers === 'on') {
+    const proposed = specNameOf(reason.trim())
+    // A name the person already answered is not asked again: the offer would never come.
+    if (proposed.name !== '' && !isAnswered(await offersNow($, at.root), 'open-spec', proposed.name)) {
+      const now = await $.clock.now()
+      await saveOffers($, at.root, before => ({ ...before, openSpec: { name: proposed.name, why: proposed.why || 'no reason given', at: now } }))
+
+      return `Proposed: the person is asked whether to open a spec named "${proposed.name}". Until they answer, work under the current mode. Start the reason with a short name and a colon to suggest another name.`
+    }
+  }
   if (mode === 'spec' || work.mode === 'spec') {
     return mode === 'spec' ? 'Spec mode starts when a person runs /devloop spec <name>: suggest that to them instead.' : 'A devloop spec is open: the mode is spec build until it closes.'
   }

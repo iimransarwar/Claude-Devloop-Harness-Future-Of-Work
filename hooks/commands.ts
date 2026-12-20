@@ -54,6 +54,7 @@ import { setup } from './setup'
 import { FEATURES, spec as specFile } from './templates'
 import { modesLabel, promoted } from './modes'
 import { settledText, specSlug } from './offers'
+import { offersNow, saveOffers } from './offering'
 
 export const HELP = `/devloop                 where the change stands and what the gate still needs
 /devloop init            set this repository up for the loop
@@ -225,6 +226,10 @@ async function startSpec($: Engine, at: Place, raw: string, e: CommandRunInput):
       dependsOn: {}, approval: null, testHashes: null, newTests: [],
     }, 'spec', `spec "${name}" ${isNew ? 'started' : 'reopened'}`, now),
   )
+  // A spec the builder proposed is no longer offered once one opens (specs/elicitation).
+  if ((await offersNow($, at.root)).openSpec !== null) {
+    await saveOffers($, at.root, before => ({ ...before, openSpec: null })).catch(() => undefined)
+  }
 
   // The checklist items that apply already (by the change's paths and added lines) are offered as candidate criteria (D2).
   const snap = await snapshot($, at, (await policyInForce($, at))?.cfg ?? FRESH_CFG)

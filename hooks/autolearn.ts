@@ -42,6 +42,8 @@ export type Proposal = {
   /** Why a rule proposal is not on trial; null for the other kinds. */
   reason: string | null
   evidence: Evidence
+  /** When a person handed it to the builder from the proposals offer (specs/elicitation); absent until then. */
+  handedAt?: number
 }
 
 /** One hit of a trial or promoted rule: the path, the line number and a fingerprint of the line, never the line. */

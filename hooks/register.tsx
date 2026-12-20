@@ -379,9 +379,9 @@ async function answerCommand($: Engine, e: CommandRunInput, turnId: string | nul
 /**
  * A person's command that hands the builder work, typed while no turn runs,
  * starts the builder's turn with that work by itself (specs/elicitation,
- * `elicitation.start`): its context leaves the answer. Otherwise, or where
- * the engine would not queue the turn, the answer is returned as it is, its
- * context attached as before.
+ * `elicitation.start`): its context lines, joined by a blank line, leave the
+ * answer for the turn. Otherwise the answer is returned as it is, its context
+ * attached as before.
  */
 async function startsTurn($: Engine, e: CommandRunInput, turnId: string | null, answer: CommandRunResult): Promise<CommandRunResult> {
   const context = answer.context ?? []
@@ -390,9 +390,10 @@ async function startsTurn($: Engine, e: CommandRunInput, turnId: string | null, 
   }
   const at = await locate($).catch(() => null)
   const policy = at === null ? null : await policyInForce($, at).catch(() => null)
-  if (policy?.cfg.elicitation.start !== 'on' || !(await startTurn($, context.join('\n\n'), `Typed /${e.command} ${e.args}`.trim()))) {
+  if (policy?.cfg.elicitation.start !== 'on') {
     return answer
   }
+  startTurn($, context.join('\n\n'))
   const rest = { ...answer }
   delete rest.context
 

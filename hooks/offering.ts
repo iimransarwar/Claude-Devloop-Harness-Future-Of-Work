@@ -12,11 +12,12 @@ import { command } from './commands'
 import type { Config } from './config'
 import { followupsFor } from './coord'
 import { audit, personsCommand } from './journal'
-import { learnedNow } from './learner'
-import { budgetText, dueOffers, offersOf, withAnswer } from './offers'
+import { handProposals, learnedNow } from './learner'
+import { budgetText, dueOffers, offersKey, offersOf, proposalsText, settledText, specSlug, verifyFailedText, withAnswer } from './offers'
 import type { Offer, OfferFacts, OfferKind, Offers } from './offers'
 import { firstLine } from './records'
 import type { Actor } from './records'
+import { resolveFinding } from './review'
 import { loopOf, policyInForce, save, specDir } from './state'
 import type { Engine, Place } from './state'
 
@@ -47,38 +48,56 @@ export function bindSession(isIdle: () => boolean, markPersonTurn: (isOn: boolea
   session.markPersonTurn = markPersonTurn
 }
 
-/**
- * Starts a turn of the builder's own with this text once the session is
- * idle: a person's command or yes started it, so at its stop it counts as a
- * person's turn. `consent` names that act, which a submit from the hook
- * holding it needs; such a submit resolves as it is queued, and the engine
- * refuses one without it. Resolves whether the turn was queued; the mark is
- * taken back if it was not, and the caller keeps the text another way.
- */
-export async function startTurn($: Engine, text: string, consent: string): Promise<boolean> {
-  session.markPersonTurn(true)
-  const isQueued = await $.prompt.submit({ text, consent: consent.slice(0, 4096) }).then(() => true, () => false)
-  if (!isQueued) {
-    session.markPersonTurn(false)
-  }
+/** Adds a text to the session for the builder's next turn; it starts no turn. */
+async function appendText($: Engine, text: string): Promise<void> {
+  await $.session.append({ message: { type: 'user', content: [{ type: 'text', text }] } }).catch(() => undefined)
+}
 
-  return isQueued
+/**
+ * Starts a turn of the builder's own with this text: a person's command or
+ * yes started it, so at its stop it counts as a person's turn. The engine
+ * refuses a submit from the hook that is running, so a zero-delay timer
+ * submits it once the hook has answered, and the prompt starts as soon as
+ * the session is idle. No `consent` is sent: the turn is devloop's message to
+ * the builder. A submit that is refused takes the mark back and leaves the
+ * text in the session, for the builder's next turn.
+ */
+export function startTurn($: Engine, text: string): void {
+  session.markPersonTurn(true)
+  const instead = (): void => {
+    session.markPersonTurn(false)
+    void appendText($, text)
+  }
+  try {
+    $.clock.after(0, () => {
+      void $.prompt.submit({ text }).catch(instead)
+    })
+  } catch {
+    instead()
+  }
+}
+
+/** Hands the builder a turn text outside a person's prompt: a turn started with it, or with `elicitation.start` off a row in the session. */
+async function handOver($: Engine, cfg: Config, text: string): Promise<void> {
+  if (cfg.elicitation.start === 'on') {
+    startTurn($, text)
+  } else {
+    await appendText($, text)
+  }
 }
 
 /** Who an offer's own audit lines name: the person, through an offer. */
 const OFFER_ACTOR: Actor = { kind: 'person', name: 'offer' }
 
-const keyOf = (root: string): string => `offers:${root}`
-
 /** The repository's offers record as kept (`offers:<root>`). */
 export async function offersNow($: Engine, root: string): Promise<Offers> {
-  return offersOf(await $.store.get(keyOf(root)).catch(() => undefined))
+  return offersOf(await $.store.get(offersKey(root)).catch(() => undefined))
 }
 
 /** Changes the offers record. */
 export async function saveOffers($: Engine, root: string, change: (offers: Offers) => Offers): Promise<Offers> {
   const next = change(await offersNow($, root))
-  await $.store.set(keyOf(root), next)
+  await $.store.set(offersKey(root), next)
 
   return next
 }
@@ -122,10 +141,19 @@ async function factsNow($: Engine, at: Place, cfg: Config, branch: string | null
   }
 }
 
-/** What a yes did: the turn text it hands the builder, if any, and whether it left an action running that ends the safe point. */
-type Done = { text: string | null; isStarted: boolean }
+/**
+ * What a yes did: the turn text it hands the builder, if any, and the action
+ * it left running (it ends the safe point; its event stays in flight until it
+ * settles, and it never rejects).
+ */
+type Done = { text: string | null; running: Promise<void> | null }
 
-const NOTHING: Done = { text: null, isStarted: false }
+const NOTHING: Done = { text: null, running: null }
+
+/** An action's failure, said in one line. */
+function toastFailure($: Engine, error: unknown): void {
+  $.ui.toast(`devloop: ${firstLine(String((error as Error | undefined)?.message ?? error), 200)}`, { timeoutMs: 12_000 })
+}
 
 /** Runs the person's /devloop command an offer stands for; the first line of its answer is toasted. */
 async function asPerson($: Engine, args: string, turnId: string | null): Promise<CommandRunResult> {
@@ -138,18 +166,61 @@ async function asPerson($: Engine, args: string, turnId: string | null): Promise
   return said
 }
 
+/** A command's context as one turn text, its lines joined by a blank line; null when it has none. */
+const contextOf = (said: CommandRunResult): string | null => ((said.context ?? []).length === 0 ? null : (said.context ?? []).join('\n\n'))
+
+/**
+ * An action that runs checks (approve, verify, eval). At a person's prompt it
+ * is awaited and its turn text goes with that prompt; at a turn's end or an
+ * idle event it is started and not awaited, so it holds no turn, and its turn
+ * text is handed over when it ends.
+ */
+async function startedOr($: Engine, cfg: Config, point: SafePoint, work: () => Promise<string | null>): Promise<Done> {
+  if (point === 'prompt') {
+    return { text: await work(), running: null }
+  }
+  const running = work()
+    .then(async text => {
+      if (text !== null) {
+        await handOver($, cfg, text)
+      }
+    })
+    .catch((error: unknown) => toastFailure($, error))
+
+  return { text: null, running }
+}
+
 /**
  * An offer whose dialog is its command's: the command runs as the person's,
  * and the event keeps `yes` when the command acted and `no` otherwise
- * (declined, or refused before asking).
+ * (declined, refused before asking, or failed).
  */
-async function byCommand($: Engine, at: Place, offer: Offer, turnId: string | null): Promise<Done> {
+async function byCommand($: Engine, at: Place, cfg: Config, point: SafePoint, offer: Offer, turnId: string | null): Promise<Done> {
   switch (offer.kind) {
+    case 'approve': {
+      $.ui.toast(`devloop: the spec "${offer.data.name}" looks ready; running its checks before asking you to approve.`, { timeoutMs: 12_000 })
+
+      return startedOr($, cfg, point, async () => {
+        let isYes = false
+        try {
+          const said = await asPerson($, 'approve', turnId)
+          isYes = (await loopOf($)).phase === 'build'
+
+          return isYes ? contextOf(said) : null
+        } finally {
+          await keep($, at.root, offer.kind, offer.key, isYes)
+        }
+      })
+    }
     case 'promote': {
       const id = offer.data.id
-      await asPerson($, `rules promote ${id}`, turnId)
-      const isYes = (await learnedNow($, at.root)).rules.some(one => one.id === id && one.status === 'promoted')
-      await keep($, at.root, offer.kind, offer.key, isYes)
+      let isYes = false
+      try {
+        await asPerson($, `rules promote ${id}`, turnId)
+        isYes = (await learnedNow($, at.root)).rules.some(one => one.id === id && one.status === 'promoted')
+      } finally {
+        await keep($, at.root, offer.kind, offer.key, isYes)
+      }
 
       return NOTHING
     }
@@ -160,8 +231,24 @@ async function byCommand($: Engine, at: Place, offer: Offer, turnId: string | nu
   }
 }
 
-/** What the yes of an offer with its own dialog does, once its answer is kept. */
-async function onYes($: Engine, at: Place, offer: Offer): Promise<Done> {
+/**
+ * Whether a text typed under Other is a yes: for `decisions` it is the
+ * person's note, for `open-spec` the spec's name (an empty slug is a no);
+ * anywhere else it has no meaning and is a no.
+ */
+function isTypedYes(offer: Offer, typed: string): boolean {
+  switch (offer.kind) {
+    case 'decisions':
+      return typed.trim() !== ''
+    case 'open-spec':
+      return specSlug(typed) !== ''
+    default:
+      return false
+  }
+}
+
+/** What the yes of an offer with its own dialog does, once its answer is kept. `typed`: the text typed under Other, if that was the answer. */
+async function onYes($: Engine, at: Place, cfg: Config, point: SafePoint, offer: Offer, typed: string | null, turnId: string | null): Promise<Done> {
   switch (offer.kind) {
     case 'budget': {
       const usd = offer.data.raised
@@ -169,28 +256,70 @@ async function onYes($: Engine, at: Place, offer: Offer): Promise<Done> {
       await audit($, at.root, 'budget-set', OFFER_ACTOR, `$${usd.toFixed(2)}`, null, `an estimate-based cap for this session, twice the $${offer.data.cap.toFixed(2)} reached`)
       await save($, at.root, before => ({ ...before, budgetUsd: usd, isOverBudget: false }))
 
-      return { text: budgetText(usd), isStarted: false }
+      return { text: budgetText(usd), running: null }
+    }
+    case 'verify':
+      return startedOr($, cfg, point, async () => {
+        const said = (await asPerson($, 'verify', turnId)).text ?? ''
+
+        return said.startsWith('Verification failed') ? verifyFailedText(said) : null
+      })
+    case 'decisions': {
+      const note = typed === null ? 'accepted as it is' : typed.trim().slice(0, 300)
+      const ids = offer.data.ids
+      const open = (await loopOf($)).findings.filter(one => ids.includes(one.id) && one.status === 'open' && one.route === 'decision').map(one => one.id)
+      if (open.length === 0) {
+        $.ui.toast('devloop: No finding is waiting for your decision.', { timeoutMs: 12_000 })
+
+        return NOTHING
+      }
+      const settled: string[] = []
+      for (const id of open) {
+        if (/ is resolved/.test(await resolveFinding($, at, id, note))) {
+          settled.push(id)
+          await audit($, at.root, 'finding-resolved', OFFER_ACTOR, id, (await loopOf($)).tree, firstLine(note, 200))
+        }
+      }
+
+      return settled.length === 0 ? NOTHING : { text: settledText(settled, note), running: null }
+    }
+    case 'open-spec': {
+      const name = typed === null ? offer.data.name : specSlug(typed)
+
+      return { text: contextOf(await asPerson($, `spec ${name}`, turnId)), running: null }
+    }
+    case 'proposals': {
+      const marked = await handProposals($, at.root, offer.data.ids, await $.clock.now().catch(() => 0))
+      if (marked.length === 0) {
+        return NOTHING
+      }
+      await audit($, at.root, 'proposals-handed', OFFER_ACTOR, marked.join(', '), (await loopOf($)).tree)
+      // Each line exactly as the dialog showed it: the person approved that text.
+      const lines = offer.data.lines.filter((_, n) => marked.includes(offer.data.ids[n] ?? ''))
+
+      return { text: proposalsText(lines), running: null }
     }
     default:
       return NOTHING
   }
 }
 
-/** Asks one offer and does what the answer says; anything but its yes, a closed dialog or one that failed is a no. */
-async function askOne($: Engine, at: Place, offer: Offer, turnId: string | null): Promise<Done> {
+/** Asks one offer and does what the answer says; anything but its yes (or a typed text that is one), a closed dialog or one that failed is a no. */
+async function askOne($: Engine, at: Place, cfg: Config, point: SafePoint, offer: Offer, turnId: string | null): Promise<Done> {
   if (offer.dialog === 'command') {
-    return byCommand($, at, offer, turnId)
+    return byCommand($, at, cfg, point, offer, turnId)
   }
   const picked = await $.ui.ask(offer.question, offer.options).catch(() => null)
-  const isYes = picked === offer.yes
+  const typed = typeof picked === 'string' && !offer.options.includes(picked) ? picked : null
+  const isYes = picked === offer.yes || (typed !== null && isTypedYes(offer, typed))
   // Kept before the action runs: an action that fails is not asked again.
   await keep($, at.root, offer.kind, offer.key, isYes)
   if (!isYes) {
     return NOTHING
   }
 
-  return onYes($, at, offer).catch((error: unknown) => {
-    $.ui.toast(`devloop: ${firstLine(String((error as Error | undefined)?.message ?? error), 200)}`, { timeoutMs: 12_000 })
+  return onYes($, at, cfg, point, offer, typed, turnId).catch((error: unknown) => {
+    toastFailure($, error)
 
     return NOTHING
   })
@@ -199,12 +328,13 @@ async function askOne($: Engine, at: Place, offer: Offer, turnId: string | null)
 /**
  * Asks the offers due at a safe point, in order, the facts read again after
  * each answer; each kind at most once here. At a person's prompt every due
- * offer is asked and the turn texts of the yes answers are returned, for that
- * prompt's context. At a turn's end and at an idle event the first yes with
- * a turn text starts a turn with it (with `elicitation.start` off it is
- * appended to the session instead) and ends the safe point, as does an
- * action left running: what was not asked is still due at the next one.
- * Resolves the turn texts kept for a prompt and how many offers were asked.
+ * offer is asked and every action awaited, and the turn texts of the yes
+ * answers are returned, for that prompt's context. At a turn's end and at an
+ * idle event the first yes with a turn text starts a turn with it (with
+ * `elicitation.start` off it is appended to the session instead) and ends the
+ * safe point, as does an action left running: what was not asked is still
+ * due at the next one. Resolves the turn texts kept for a prompt and how many
+ * offers were asked.
  */
 export async function offerAt($: Engine, at: Place, cfg: Config, point: SafePoint, ways: Ways): Promise<{ texts: string[]; asked: number }> {
   const texts: string[] = []
@@ -222,23 +352,30 @@ export async function offerAt($: Engine, at: Place, cfg: Config, point: SafePoin
     kinds.add(offer.kind)
     const event = eventOf(offer)
     inFlight.add(event)
-    let done: Done
+    let done: Done = NOTHING
     try {
-      done = await askOne($, at, offer, ways.turnId)
+      done = await askOne($, at, cfg, point, offer, ways.turnId)
     } finally {
-      inFlight.delete(event)
+      const running = done.running
+      if (running === null) {
+        inFlight.delete(event)
+      } else {
+        void running.then(() => inFlight.delete(event))
+      }
     }
     if (done.text !== null) {
       if (point === 'prompt') {
         texts.push(done.text)
-      } else if (cfg.elicitation.start === 'on' && (await startTurn($, done.text, `Picked "${offer.yes}" for: ${offer.question}`))) {
+      } else if (cfg.elicitation.start === 'on') {
+        startTurn($, done.text)
+
         return result()
       } else {
-        // With elicitation.start off, or a turn the engine would not queue, the builder reads it at its next turn.
-        await $.session.append({ message: { type: 'user', content: [{ type: 'text', text: done.text }] } }).catch(() => undefined)
+        // With elicitation.start off the builder reads it at its next turn.
+        await appendText($, done.text)
       }
     }
-    if (done.isStarted) {
+    if (done.running !== null) {
       return result()
     }
   }
