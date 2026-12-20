@@ -1235,7 +1235,7 @@ async function toolDefinitions($: Engine): Promise<LintItem> {
 }
 
 /** The meters /devloop metrics adds beside the loop's numbers: the session's cost, the prompt cache, the context cost. */
-async function meterLines($: Engine, at: Place): Promise<string[]> {
+async function meterLines($: Engine, at: Place, cfg: Config): Promise<string[]> {
   const counts = await metrics($, at.root)
   const n = (name: string): number => counts[name] ?? 0
   const usage = await $.session.usage().catch(() => null)
@@ -1249,7 +1249,7 @@ async function meterLines($: Engine, at: Place): Promise<string[]> {
     `  exemptions granted: ${n('exemptions')}; reverts: ${n('reverts')}; lessons: ${n('lesson')}; blocked reports: ${n('blocked')}; papercuts: ${n('papercut')}`,
     usage?.cost !== undefined ? `  this session so far: about $${usage.cost.usd.toFixed(2)} (a client-side estimate, not a bill)` : '',
     `  cache misses recorded: ${n('cache-miss')}${n('cache-devloop-change') > 0 ? `; caused by devloop's own prefix changing (a bug): ${n('cache-devloop-change')}` : ''}`,
-    ...cacheReport(await cacheOf($, at.root)),
+    ...cacheReport(await cacheOf($, at.root), cfg.cache.ttlMinutes),
     // Ids, kinds, dates and counts only: nothing the proposer or a person wrote (specs/learning-loop).
     ...measureLines(outcomesOf(await learnedNow($, at.root)), memoryEntries(await memoryNow($, at.root)), await $.clock.now()),
     ...attributionReport(await attributionOf($, at.root)),
@@ -1435,7 +1435,7 @@ export async function command($: Engine, e: CommandRunInput, turnId: string | nu
     case 'prune':
       return pruneCommand($, at, cfg, rest, e)
     case 'metrics':
-      return metricsCommand($, at, rest.includes('--json'), () => meterLines($, at))
+      return metricsCommand($, at, rest.includes('--json'), () => meterLines($, at, cfg))
     case 'handoff':
       return handoffCommand($, at, policy, rest, e)
     case 'questions':
